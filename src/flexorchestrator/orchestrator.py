@@ -25,6 +25,8 @@ folder on disk with no Acquirium, pass a
 
 import copy
 import getpass
+import json
+import math
 import os
 import tempfile
 import threading
@@ -32,7 +34,7 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import Any, Literal, Self
 
 from flexorchestrator import data as datasets
@@ -276,6 +278,39 @@ class ResultHandle(results.ResultReads):
         if self.spec_tag is None:
             raise TagNotFoundError(f"Result {self.tag!r} records no model spec.")
         return self._orch.model_spec(self.spec_tag)
+
+    def version_check(self) -> dict[str, Any]:
+        """Compare the versions that produced this result with the ones installed now.
+
+        A result is ``outdated`` when flex-orchestrator or flex-pse has
+        changed since it ran: its version, or its commit where both runs
+        recorded one (installs from git record it). Re-run it with
+        :meth:`Orchestrator.rerun_result` to see whether its values change.
+
+        Returns:
+            dict: ``outdated`` (bool), ``changed`` (the keys that differ), and
+            ``recorded`` and ``current``, each keyed ``flexorch_version``,
+            ``flexpse_version``, ``flexorch_commit`` and ``flexpse_commit``.
+
+        Example:
+            >>> orch.result("case_1").version_check()["outdated"]  # doctest: +SKIP
+            False
+        """
+        current = _versions()
+        recorded = {key: self.metadata.get(key) for key in current}
+        changed = [
+            key
+            for key in current
+            if recorded[key] != current[key]
+            # A commit counts only when both sides know it.
+            and not (key.endswith("_commit") and None in (recorded[key], current[key]))
+        ]
+        return {
+            "outdated": bool(changed),
+            "changed": changed,
+            "recorded": recorded,
+            "current": current,
+        }
 
     @property
     def outcome(self) -> SolveOutcome | None:
@@ -1399,6 +1434,132 @@ class Orchestrator:
                 overrides=overrides,
             )
 
+    def rerun_result(
+        self,
+        tag: str,
+        *,
+        new_tag: str | None = None,
+        solve_options: Mapping[str, Any] | None = None,
+        rtol: float = 1e-6,
+        atol: float = 1e-9,
+    ) -> dict[str, Any]:
+        """Run a stored result again with the installed versions and compare.
+
+        The new run builds the same model spec with the same overrides (model
+        inputs included, as the values the first run used), the same hooks,
+        and exports the same components. It is stored under a new tag, with
+        ``flexorch_rerun_of`` in its metadata; the original is never changed.
+
+        Args:
+            tag: The result to run again.
+            new_tag: The new result's tag; ``"<tag>.rerun-<n>"`` by default.
+            solve_options: Passed to the solve hook. The first run's options
+                aren't recorded, so none are passed unless given.
+            rtol: Relative tolerance for :meth:`compare_results`.
+            atol: Absolute tolerance for :meth:`compare_results`.
+
+        Returns:
+            dict: ``tag`` (the new result's), ``status`` (how the run ended, as
+            a study task), ``error`` (if it didn't succeed) and ``comparison``
+            (:meth:`compare_results` of the two, when it did).
+
+        Raises:
+            TagNotFoundError: If there is no such result, or it records no spec.
+            TagExistsError: If ``new_tag`` is already stored.
+
+        Example:
+            >>> orch.rerun_result("case_1")["comparison"]["same"]  # doctest: +SKIP
+            True
+        """
+        from flexorchestrator.study.config import ExportConfig
+        from flexorchestrator.study.task import TaskSpec, run_task
+
+        old = self.result(tag)
+        if old.spec_tag is None:
+            raise TagNotFoundError(
+                f"Result {tag!r} records no model spec, so it can't be run again."
+            )
+        new_tag = new_tag or self._rerun_tag(tag)
+        hooks = {
+            slot: ref
+            for slot, ref in (old.metadata.get("flexorch_hooks") or {}).items()
+            if slot in ("build", "solve", "time_sets")
+        }
+        components = sorted({series.component for series in old.data()})
+        task = TaskSpec(
+            index=0,
+            tag=new_tag,
+            base=old.spec_tag,
+            overrides=old.overrides,
+            hooks=hooks,
+            export=ExportConfig(keys=components),
+            solve_options=dict(solve_options or {}),
+        )
+        with self._with_metadata(
+            {"flexorch_rerun_of": tag, "flexorch_rerun_of_run": old.run_id}
+        ):
+            ran = run_task(self, task)
+        comparison = (
+            self.compare_results(tag, new_tag, rtol=rtol, atol=atol)
+            if ran.status == "succeeded"
+            else None
+        )
+        return {
+            "tag": new_tag,
+            "status": ran.status,
+            "error": ran.error,
+            "comparison": comparison,
+        }
+
+    def compare_results(
+        self, a: str, b: str, *, rtol: float = 1e-6, atol: float = 1e-9
+    ) -> dict[str, Any]:
+        """Compare two stored results value by value.
+
+        Values match when ``|x - y| <= atol + rtol * |y|``, or both are missing.
+
+        Returns:
+            dict: ``same`` (bool), ``changed`` (keys whose values differ),
+            ``only_in_a`` and ``only_in_b`` (keys in one result only) and
+            ``max_abs_diff`` (the largest difference found).
+        """
+        left = {s.key: s.values for s in self.result(a).data()}
+        right = {s.key: s.values for s in self.result(b).data()}
+        changed, worst = [], 0.0
+        for key in left.keys() & right.keys():
+            x, y = left[key], right[key]
+            if len(x) != len(y):
+                changed.append(key)
+                continue
+            differs = False
+            for u, v in zip(x, y, strict=True):
+                if u is None or v is None:
+                    differs = differs or u is not v
+                    continue
+                worst = max(worst, abs(u - v))
+                differs = differs or not math.isclose(u, v, rel_tol=rtol, abs_tol=atol)
+            if differs:
+                changed.append(key)
+        only_a, only_b = sorted(left.keys() - right.keys()), sorted(
+            right.keys() - left.keys()
+        )
+        return {
+            "same": not (changed or only_a or only_b),
+            "changed": sorted(changed),
+            "only_in_a": only_a,
+            "only_in_b": only_b,
+            "max_abs_diff": worst,
+        }
+
+    def _rerun_tag(self, tag: str) -> str:
+        for n in range(1, 1000):
+            candidate = f"{tag}.rerun-{n}"
+            try:
+                self.result(candidate)
+            except TagNotFoundError:
+                return candidate
+        raise TagExistsError(f"Result {tag!r} has been re-run 999 times; pass new_tag.")
+
     def model_results(
         self, tag: str, units: Mapping[str, str] | None = None
     ) -> ModelData:
@@ -1960,8 +2121,7 @@ class Orchestrator:
         """Return a run's metadata: its tag, plus what reproduces it."""
         metadata: dict[str, Any] = {
             **_tag_metadata(tag, kind),
-            "flexorch_version": version("flex-orchestrator"),
-            "flexpse_version": _version_of("flex-pse"),
+            **_versions(),
             "acquirium_version": _version_of("acquirium"),
             "flexorch_user": self.user or _user(),
         }
@@ -2037,6 +2197,25 @@ def _check_outcome(outcome: Any) -> None:
         raise TypeError(
             f"outcome must be a SolveOutcome, not {type(outcome).__name__}."
         )
+
+
+def _versions() -> dict[str, str | None]:
+    """What a result's values depend on: these packages' versions and commits."""
+    return {
+        "flexorch_version": version("flex-orchestrator"),
+        "flexpse_version": _version_of("flex-pse"),
+        "flexorch_commit": _commit_of("flex-orchestrator"),
+        "flexpse_commit": _commit_of("flex-pse"),
+    }
+
+
+def _commit_of(dist: str) -> str | None:
+    """The git commit a package was installed from (``pip install git+...``)."""
+    try:
+        info = json.loads(distribution(dist).read_text("direct_url.json") or "{}")
+    except (PackageNotFoundError, ValueError):
+        return None
+    return info.get("vcs_info", {}).get("commit_id")
 
 
 def _version_of(dist: str) -> str | None:

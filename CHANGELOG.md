@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- Outdated results and re-runs. Every result now also records the git commit
+  of flex-orchestrator and flex-pse when they were installed from git
+  (`flexorch_commit`, `flexpse_commit`). `result(tag).version_check()` says
+  whether a result was produced by other versions than the installed ones.
+  `rerun_result(tag)` runs it again with the installed versions (same spec,
+  overrides, model-input values, hooks and exported components), stores it as
+  `<tag>.rerun-<n>` with `flexorch_rerun_of` in its metadata, and returns
+  `compare_results()` of the two: whether every value matches within a
+  tolerance, and which keys changed. The original result is never changed.
 - Model inputs for models with several time blocks (#5). Each path is lined
   up with the nearest time block above it and read over that block's dates;
   a path under none is set in every one. A design study's `model_inputs`

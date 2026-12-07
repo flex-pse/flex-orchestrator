@@ -670,3 +670,58 @@ def test_connecting_to_a_named_ray(monkeypatch):
     monkeypatch.setitem(sys.modules, "ray", fake)
     assert parallel.connect("ray://head:10001") is fake
     assert calls == [{"address": "ray://head:10001", "namespace": "flexorch"}]
+
+
+# Outdated results and re-runs
+
+
+def test_a_fresh_result_is_not_outdated(orch):
+    orch.execute_study(config())
+    check = orch.result("sa_1").version_check()
+    assert check["outdated"] is False and check["changed"] == []
+    assert check["recorded"]["flexorch_version"] == check["current"]["flexorch_version"]
+
+
+def test_a_result_from_another_version_is_outdated(orch, monkeypatch):
+    from flexorchestrator import orchestrator as module
+
+    orch.execute_study(config())
+    current = module._versions()
+    monkeypatch.setattr(
+        module, "_versions", lambda: {**current, "flexpse_version": "99.0.0"}
+    )
+    check = orch.result("sa_1").version_check()
+    assert check["outdated"] is True and check["changed"] == ["flexpse_version"]
+
+
+def test_a_commit_counts_only_when_both_runs_know_it(orch, monkeypatch):
+    from flexorchestrator import orchestrator as module
+
+    orch.execute_study(config())  # recorded with no commit (not a git install)
+    current = module._versions()
+    monkeypatch.setattr(
+        module, "_versions", lambda: {**current, "flexpse_commit": "abc123"}
+    )
+    assert orch.result("sa_1").version_check()["outdated"] is False
+
+
+def test_a_rerun_stores_a_new_result_and_matches_the_original(orch):
+    orch.execute_study(config())
+    rerun = orch.rerun_result("sb_2")
+    assert rerun["tag"] == "sb_2.rerun-1" and rerun["status"] == "succeeded"
+    assert rerun["comparison"]["same"] is True
+    new = orch.result("sb_2.rerun-1")
+    assert new.metadata["flexorch_rerun_of"] == "sb_2"
+    assert new.overrides == orch.result("sb_2").overrides
+    assert new.scalars() == orch.result("sb_2").scalars()
+    assert orch.rerun_result("sb_2")["tag"] == "sb_2.rerun-2"  # the original stays
+
+
+def test_compare_results_names_what_changed(orch):
+    orch.execute_study(config())
+    diff = orch.compare_results("sa_1", "sb_2")
+    assert diff["same"] is False and diff["changed"] == [
+        "override"
+    ]  # 1 vs 2; both apply one surrogate
+    assert diff["max_abs_diff"] == pytest.approx(1.0)
+    assert orch.compare_results("sa_1", "sa_1")["same"] is True
