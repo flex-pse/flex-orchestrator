@@ -729,6 +729,8 @@ def test_compare_results_names_what_changed(orch):
     ]  # 1 vs 2; both apply one surrogate
     assert diff["max_abs_diff"] == pytest.approx(1.0)
     assert orch.compare_results("sa_1", "sa_1")["same"] is True
+
+
 # Background jobs
 
 
