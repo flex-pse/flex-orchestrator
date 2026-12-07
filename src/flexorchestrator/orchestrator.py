@@ -1693,7 +1693,7 @@ class Orchestrator:
             job_id: What :meth:`submit_study` returned.
 
         Returns:
-            A dict with:
+            dict: How far the job has got, with these keys.
 
             - ``state``: ``"running"``, ``"succeeded"``, ``"failed"`` or
               ``"cancelled"``;
