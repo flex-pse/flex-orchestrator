@@ -317,3 +317,36 @@ def test_design_study_runs_on_ray():
     }
     for tag, (_, cost) in on_ray.items():
         assert cost == pytest.approx(serial[tag][1]) and cost > 0
+
+
+def test_a_submitted_study_runs_on_ray_and_reports_completion(orch):
+    job = orch.submit_study(study(), max_workers=4)
+    seen = set()
+    while (status := orch.study_status(job))["state"] == "running":
+        seen.add(status["done"])
+        time.sleep(0.05)
+    assert status["state"] == "succeeded"
+    assert (status["done"], status["total"]) == (12, 12)
+    assert status["counts"] == {"succeeded": 12}
+    assert max(seen) <= 12
+    assert len(stored(orch)) == 12
+
+
+def test_cancelling_a_submitted_study_kills_its_running_tasks(orch):
+    cfg = {
+        "base_model_spec": "base",
+        "hooks": HOOKS,
+        "sweeps": [{"type": "variable", "path": "sleep", "values": [0, 600, 600]}],
+        "output_name": "j{index}",
+    }
+    started = time.monotonic()
+    job = orch.submit_study(cfg, max_workers=3)
+    while orch.study_status(job)["done"] < 1:
+        assert time.monotonic() - started < 60
+        time.sleep(0.05)
+    orch.cancel_study(job)
+    while (status := orch.study_status(job))["state"] == "running":
+        assert time.monotonic() - started < 60
+        time.sleep(0.05)
+    assert status["state"] == "cancelled"
+    assert [r.tag for r in orch.stored_model_results()] == ["j0"]

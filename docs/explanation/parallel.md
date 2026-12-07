@@ -52,3 +52,20 @@ like), so `max_workers` solves don't oversubscribe the CPUs.
 | `on_error` | `continue` | `stop` cancels the tasks still running after one fails. |
 | `max_calls` | none | Restart a worker process after this many tasks, to keep memory bounded. |
 | `resources` | 1 CPU | What each task reserves on Ray (`num_cpus`, `memory`). |
+
+## Running in the background
+
+`submit_study` takes the same arguments as `execute_study` (except `dry_run`)
+and returns at once with a job id. Poll `study_status` for progress, for
+example from a web API's status endpoint:
+
+```python
+job = orch.submit_study("study.yaml", max_workers=8)
+status = orch.study_status(job)
+# {"state": "running", "done": 14, "total": 40, "message": "case_14: succeeded", ...}
+orch.cancel_study(job)  # if needed
+```
+
+The job runs on a thread of the calling process, which still stores every
+result. A config error is raised by `submit_study` itself; anything that goes
+wrong once the job runs is reported as `state: "failed"` with `error`.

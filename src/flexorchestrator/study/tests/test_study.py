@@ -6,6 +6,7 @@ solver. ``test_study_flexpse.py`` runs the fit-then-sweep exit with flex-pse.
 
 import dataclasses
 import json
+import time
 
 import pyomo.environ as pyo
 import pytest
@@ -670,3 +671,39 @@ def test_connecting_to_a_named_ray(monkeypatch):
     monkeypatch.setitem(sys.modules, "ray", fake)
     assert parallel.connect("ray://head:10001") is fake
     assert calls == [{"address": "ray://head:10001", "namespace": "flexorch"}]
+
+
+# Background jobs
+
+
+def wait_until_ended(orch, job, timeout=60):
+    deadline = time.monotonic() + timeout
+    while orch.study_status(job)["state"] == "running":
+        assert time.monotonic() < deadline, "the job didn't end"
+        time.sleep(0.05)
+    return orch.study_status(job)
+
+
+def test_a_submitted_study_reports_its_progress_and_result(orch):
+    job = orch.submit_study(config())
+    status = wait_until_ended(orch, job)
+    assert status["state"] == "succeeded" and status["error"] is None
+    assert (status["done"], status["total"]) == (4, 4)
+    assert status["counts"] == {"succeeded": 4}
+    assert status["finished_at"] >= status["started_at"]
+    assert [r.tag for r in status["run"].results] == ["sa_1", "sa_2", "sb_1", "sb_2"]
+    assert sorted(results(orch)) == ["sa_1", "sa_2", "sb_1", "sb_2"]
+
+
+def test_a_submitted_study_that_raises_is_reported_failed(orch):
+    orch.execute_study(config())
+    status = wait_until_ended(orch, orch.submit_study(config()))  # tags exist
+    assert status["state"] == "failed" and status["run"] is None
+    assert status["error"].startswith("TagExistsError")
+
+
+def test_a_bad_config_fails_before_the_job_starts(orch):
+    with pytest.raises(StudyConfigError):
+        orch.submit_study({"sweeps": "not a list"})
+    with pytest.raises(KeyError):
+        orch.study_status("nope")

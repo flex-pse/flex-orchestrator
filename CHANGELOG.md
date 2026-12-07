@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- `Orchestrator.submit_study` starts a study in the background and returns a
+  job id; `study_status(job_id)` reports its state (`running`, `succeeded`,
+  `failed`, `cancelled`), tasks done of total, the last message, counts and,
+  once it succeeded, the `StudyRun`. `cancel_study(job_id)` stops it and kills
+  its running Ray tasks. With `max_workers > 1` the tasks run in parallel on
+  Ray, as with `execute_study`. `close()` cancels and waits for running jobs.
 - Model inputs for models with several time blocks (#5). Each path is lined
   up with the nearest time block above it and read over that block's dates;
   a path under none is set in every one. A design study's `model_inputs`
