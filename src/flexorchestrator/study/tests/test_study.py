@@ -697,10 +697,13 @@ def test_a_result_from_another_version_is_outdated(orch, monkeypatch):
 def test_a_commit_counts_only_when_both_runs_know_it(orch, monkeypatch):
     from flexorchestrator import orchestrator as module
 
-    orch.execute_study(config())  # recorded with no commit (not a git install)
-    current = module._versions()
+    installed = module._versions()
+    monkeypatch.setattr(  # stored as if flex-pse wasn't installed from git
+        module, "_versions", lambda: {**installed, "flexpse_commit": None}
+    )
+    orch.execute_study(config())
     monkeypatch.setattr(
-        module, "_versions", lambda: {**current, "flexpse_commit": "abc123"}
+        module, "_versions", lambda: {**installed, "flexpse_commit": "abc123"}
     )
     assert orch.result("sa_1").version_check()["outdated"] is False
 
