@@ -30,6 +30,8 @@ import math
 import os
 import tempfile
 import threading
+import time
+import uuid
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -45,6 +47,7 @@ from flexorchestrator.connection import Connection, DBCredentials, connect
 from flexorchestrator.data import DATA_KIND, StoredData
 from flexorchestrator.errors import (
     AmbiguousColumnError,
+    CommandCancelled,
     HookError,
     ModelInputError,
     SpecError,
@@ -439,6 +442,9 @@ class Orchestrator:
         self._locks: dict[str, threading.RLock] = {}
         self._locks_lock = threading.Lock()
         self._call = threading.local()
+        # shortcut: finished jobs are kept for the orchestrator's life; prune
+        # them if a long-lived process submits thousands of studies.
+        self._jobs: dict[str, _StudyJob] = {}
         self.events = EventBus()
         self.commands = CommandRegistry()
         for builtin in _builtin_commands():
@@ -465,6 +471,11 @@ class Orchestrator:
         """
         if self._handle:
             return
+        # A running study job still writes to the store: stop it first.
+        for job in self._jobs.values():
+            job.progress.cancel()
+        for job in self._jobs.values():
+            job.thread.join()
         if not self._closed:
             self._closed = True
             for plugin in self.plugins:
@@ -1764,6 +1775,132 @@ class Orchestrator:
             runtime={"build": build, "solve": solve},
         )
 
+    def submit_study(
+        self,
+        config: Any,
+        *,
+        build: Any = None,
+        solve: Any = None,
+        max_workers: int | None = None,
+        ray_address: str | None = None,
+    ) -> str:
+        """Start :meth:`execute_study` in the background and return its job id.
+
+        The study runs on a thread of this process. With ``max_workers > 1``
+        its tasks run in parallel on Ray, as with :meth:`execute_study`. Poll
+        :meth:`study_status` for how far it has got and, once it has ended,
+        what it stored. :meth:`cancel_study` stops it.
+
+        Args:
+            config: As :meth:`execute_study`.
+            build: As :meth:`execute_study`.
+            solve: As :meth:`execute_study`.
+            max_workers: As :meth:`execute_study`.
+            ray_address: As :meth:`execute_study`.
+
+        Returns:
+            The job id.
+
+        Raises:
+            StudyConfigError: If the config is invalid; checked before the job
+                starts. Errors once it runs are reported by :meth:`study_status`.
+
+        Example:
+            >>> job = orch.submit_study("study.yaml", max_workers=8)  # doctest: +SKIP
+            >>> orch.study_status(job)["state"]  # doctest: +SKIP
+            'running'
+        """
+        from flexorchestrator.study.config import load_config
+
+        cfg = load_config(config)
+        if (max_workers or cfg.execution.max_workers) > 1:
+            from flexorchestrator.parallel import connect
+
+            # Ray starts here, on the caller's thread, not on the job's.
+            connect(ray_address or cfg.execution.ray_address or self.ray_address)
+        job = _StudyJob(id=uuid.uuid4().hex, progress=Progress())
+
+        def run() -> None:
+            state, error = "failed", None
+            try:
+                job.run = self.execute_study(
+                    cfg,
+                    build=build,
+                    solve=solve,
+                    max_workers=max_workers,
+                    ray_address=ray_address,
+                    progress=job.progress,
+                )
+                state = "succeeded"
+            except CommandCancelled:
+                state = "cancelled"
+            except BaseException as exc:  # reported by study_status
+                error = f"{type(exc).__name__}: {exc}"
+            finally:
+                job.error, job.finished_at = error, time.time()
+                job.state = state  # last: whoever sees it ended sees the rest
+
+        job.thread = threading.Thread(
+            target=run, name=f"flexorch-study-{job.id[:8]}", daemon=True
+        )
+        self._jobs[job.id] = job
+        job.thread.start()
+        return job.id
+
+    def study_status(self, job_id: str) -> dict[str, Any]:
+        """Return how far a :meth:`submit_study` job has got.
+
+        Args:
+            job_id: What :meth:`submit_study` returned.
+
+        Returns:
+            dict: How far the job has got, with these keys.
+
+            - ``state``: ``"running"``, ``"succeeded"``, ``"failed"`` or
+              ``"cancelled"``;
+            - ``done`` and ``total``: fits and tasks finished, of how many
+              (``total`` is ``None`` until the config is expanded);
+            - ``message``: the last task to finish and how it ended;
+            - ``counts``: ``{status: n}`` of the tasks, once it succeeded;
+            - ``error``: why it failed, if it did;
+            - ``started_at`` and ``finished_at``: UNIX seconds;
+            - ``run``: the :class:`~flexorchestrator.study.StudyRun`, once it
+              succeeded.
+
+        Raises:
+            KeyError: If this orchestrator has no job with that id.
+        """
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"No study job {job_id!r} in this orchestrator.")
+        state = job.state  # read first: see submit_study
+        progress = job.progress.snapshot()
+        return {
+            "job_id": job.id,
+            "state": state,
+            "done": progress["done"],
+            "total": progress["total"],
+            "message": progress["message"],
+            "counts": job.run.counts() if job.run is not None else None,
+            "error": job.error,
+            "started_at": job.started_at,
+            "finished_at": job.finished_at,
+            "run": job.run,
+        }
+
+    def cancel_study(self, job_id: str) -> None:
+        """Ask a :meth:`submit_study` job to stop; its running Ray tasks are killed.
+
+        It stops at its next check, then :meth:`study_status` says
+        ``"cancelled"``. What it stored before stays stored.
+
+        Raises:
+            KeyError: If this orchestrator has no job with that id.
+        """
+        if job_id not in self._jobs:
+            raise KeyError(f"No study job {job_id!r} in this orchestrator.")
+        self._jobs[job_id].progress.cancel()
+
     def fit_surrogate(self, *, progress: Progress | None = None, **params: Any) -> Any:
         """Fit surrogates from stored data and store them (``fit_surrogate``).
 
@@ -2153,6 +2290,20 @@ class Orchestrator:
                 return None
             raise
         return hook(model) or None
+
+
+@dataclass(eq=False)
+class _StudyJob:
+    """A study running in the background (:meth:`Orchestrator.submit_study`)."""
+
+    id: str
+    progress: Progress
+    state: str = "running"
+    run: Any = None
+    error: str | None = None
+    started_at: float = field(default_factory=time.time)
+    finished_at: float | None = None
+    thread: Any = None
 
 
 @dataclass(frozen=True)
