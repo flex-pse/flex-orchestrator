@@ -46,7 +46,7 @@ from flexorchestrator.hooks import (
 )
 from flexorchestrator.inputs.models import ModelInput
 from flexorchestrator.orchestrator import MODEL_SPEC, RESULT_KIND
-from flexorchestrator.specs import is_design_spec, normalise_spec
+from flexorchestrator.specs import is_design_spec, normalise_spec, validate_with_files
 from flexorchestrator.study.config import ExportConfig
 from flexorchestrator.study.design import compose_design, summary_selection
 
@@ -534,12 +534,19 @@ def _spec(orch: Any, task: TaskSpec, hooks: HookSet, replace: bool) -> str:
         orch.store_model_spec(task.tag, spec, parent=task.base, replace=replace)
     except TagExistsError:
         stored = orch.model_spec(task.tag)
-        data, spec_format = normalise_spec(MODEL_SPEC, spec)
+        data, spec_format = normalise_spec(MODEL_SPEC, spec, validate=False)
         # A design's changes can name local files; the stored spec holds their
         # stored names, and the parent's files keep theirs.
         parent, files = orch._read_spec(MODEL_SPEC, task.base)
         known = {ref.name: (ref, files[ref.name]) for ref in parent.assets.values()}
-        data, _, _ = collect_assets(data, find_assets(data, spec_format), known=known)
+        data, refs, new_files = collect_assets(
+            data, find_assets(data, spec_format), known=known
+        )
+        inherited = {name: content for name, (_, content) in known.items()}
+        checked = validate_with_files(
+            data, spec_format, refs, {**inherited, **new_files}
+        )
+        data = checked if checked is not None else data
         if stored.parent_tag != task.base or stored.spec != data:
             raise TagExistsError(
                 f"Model spec {task.tag!r} is stored and differs from the one this "

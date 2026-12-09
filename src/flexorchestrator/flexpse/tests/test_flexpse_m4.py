@@ -55,12 +55,16 @@ def test_predict_surrogate():
     X = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
     linear = {
         "surrogate_type": "multilinear",
-        "data": {"coefficients": {"intercept": 1.0, "a": 2.0, "a*b": 0.5}},
+        "parameters": {
+            "intercept": {"value": 1.0},
+            "a": {"value": 2.0},
+            "a*b": {"value": 0.5},
+        },
     }
     assert predict_surrogate(linear, X) == [4.5, 9.0]
     constant = {
         "surrogate_type": "constant_intensity",
-        "data": {"coefficients": {"energy_intensity": 3.0}},
+        "parameters": {"energy_intensity": {"value": 3.0}},
     }
     assert predict_surrogate(constant, X[["a"]]) == [3.0, 6.0]
     with pytest.raises(FitError, match="one input column"):
@@ -68,16 +72,20 @@ def test_predict_surrogate():
     for coefficients in ({}, {"a": 1.0, "b": 2.0}):
         bad = {
             "surrogate_type": "constant_intensity",
-            "data": {"coefficients": coefficients},
+            "parameters": {name: {"value": v} for name, v in coefficients.items()},
         }
         with pytest.raises(FitError, match="one coefficient"):
             predict_surrogate(bad, X[["a"]])
     with pytest.raises(FitError, match="needs column 'c'"):
         predict_surrogate(
-            {"surrogate_type": "multilinear", "data": {"coefficients": {"c": 1}}}, X
+            {"surrogate_type": "multilinear", "parameters": {"c": {"value": 1}}}, X
+        )
+    with pytest.raises(FitError, match="fit it again"):
+        predict_surrogate(
+            {"surrogate_type": "multilinear", "data": {"coefficients": {}}}, X
         )
     with pytest.raises(FitError, match="Can't evaluate a 'arima'"):
-        predict_surrogate({"surrogate_type": "arima", "data": {}}, X)
+        predict_surrogate({"surrogate_type": "arima", "parameters": {}}, X)
 
 
 def test_overrides_edit_costing_fields(demo_spec):

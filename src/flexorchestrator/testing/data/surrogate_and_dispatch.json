@@ -84,19 +84,26 @@
       ]
     },
     {
+      "surrogate_type": "multilinear",
       "kind": "surrogate",
       "unit": "site.pump",
-      "surrogate_type": "multilinear",
-      "data": {
+      "config": {
         "input_variables": {
           "flow_out": "m^3/hr"
         },
         "output_variables": {
           "power_electrical": "kW"
         },
-        "coefficients": {
-          "flow_out": 0.8,
-          "intercept": 1.5
+        "terms": [
+          "flow_out"
+        ]
+      },
+      "parameters": {
+        "flow_out": {
+          "value": 0.8
+        },
+        "intercept": {
+          "value": 1.5
         }
       },
       "provenance": {

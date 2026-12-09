@@ -555,8 +555,8 @@ def test_a_multilinear_fit_is_stored_with_its_fit_run(orch):
     assert record.metrics["r2"] > 0.99
     assert record.n_samples == 48
     spec = orch.surrogate_spec("ro_linear")
-    assert spec.spec["data"]["input_variables"] == {"permeate": "m^3/hr"}
-    assert spec.spec["data"]["output_variables"] == {"power_electrical": "kW"}
+    assert spec.spec["config"]["input_variables"] == {"permeate": "m^3/hr"}
+    assert spec.spec["config"]["output_variables"] == {"power_electrical": "kW"}
     assert spec.spec_hash == record.spec_hash
     spec_run = orch._latest("ro_linear", "surrogate_spec")
     assert spec_run.metadata["fit_run_id"] == record.run_id
@@ -609,7 +609,7 @@ def test_variants_share_the_data_and_render_tags(orch):
     assert len(calls) == 4  # X and y once for the full data, once for "early"
     average = orch.surrogate_spec("ro_average").spec
     assert average["surrogate_type"] == "constant_intensity"
-    assert average["data"]["input_variables"] == {"permeate": "m^3/hr"}
+    assert average["config"]["input_variables"] == {"permeate": "m^3/hr"}
     assert summary["ro_early"].n_samples == 24
     assert summary["ro_average"].data_hash == summary["ro_linear"].data_hash
 
