@@ -53,7 +53,7 @@ def predict_surrogate(spec: dict[str, Any], X: pd.DataFrame) -> list[float]:
     fitted in, which are ``X``'s.
 
     Args:
-        spec: The surrogate spec as JSON (``surrogate_type`` and ``data``).
+        spec: The surrogate spec as JSON (``surrogate_type`` and ``parameters``).
         X: The inputs, a column per input variable.
 
     Returns:
@@ -65,7 +65,7 @@ def predict_surrogate(spec: dict[str, Any], X: pd.DataFrame) -> list[float]:
             one input column.
     """
     kind = spec.get("surrogate_type")
-    coefficients = spec.get("data", {}).get("coefficients", {})
+    coefficients = spec_coefficients(spec)
     if kind == "constant_intensity":
         if len(coefficients) != 1 or X.shape[1] != 1:
             raise FitError(
@@ -91,6 +91,31 @@ def predict_surrogate(spec: dict[str, Any], X: pd.DataFrame) -> list[float]:
             product = product * X[factor]
         total = total + coefficient * product
     return [float(v) for v in total]
+
+
+def spec_coefficients(spec: dict[str, Any]) -> dict[str, float]:
+    """Return a surrogate spec's parameter values, by name.
+
+    Args:
+        spec: A surrogate spec as JSON; its ``parameters`` map names to
+            ``{"value": ...}``.
+
+    Returns:
+        ``{name: value}`` for each parameter that has a value.
+    """
+    if "data" in spec:
+        # flex-pse 0.3 wrote coefficients under "data"; reading them as empty would
+        # predict zeros, so refuse and ask for a re-fit.
+        raise FitError(
+            "This surrogate was written by flex-pse 0.3 (its coefficients are under "
+            "'data'); fit it again with this version."
+        )
+    parameters = spec.get("parameters") or {}
+    return {
+        name: float(state["value"])
+        for name, state in parameters.items()
+        if state.get("value") is not None
+    }
 
 
 def _flexpse_version() -> str:

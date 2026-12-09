@@ -104,8 +104,8 @@ def fit(
         raise FitError(
             f"Regressor {regressor!r} rejects params {params}: {exc}"
         ) from exc
-    inputs = {c: units.get(c) for c in X.columns}
-    output = units.get(y.columns[0])
+    inputs = {c: _flex_units(units.get(c)) for c in X.columns}
+    output = _flex_units(units.get(y.columns[0]))
     unit_args = {"input_units": inputs, "output_units": output}
     fit_args = _unit_args(model.fit, unit_args, regressor)
     try:
@@ -138,6 +138,15 @@ def fit(
         data_window=[_iso(w) for w in window],
         diagnostics=_plain(dict(diagnostics or {})),
     )
+
+
+def _flex_units(units: str | None) -> str | None:
+    """Return a unit with ``^`` for powers, as flex-pse writes them, not Pyomo's ``**``.
+
+    Other spellings are left as they are, so flex-pse's own error names one it
+    rejects.
+    """
+    return units.replace("**", "^") if units else units
 
 
 def _unit_args(method: Any, unit_args: dict[str, Any], regressor: str) -> dict:
