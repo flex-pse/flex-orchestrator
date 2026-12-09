@@ -103,6 +103,35 @@ def test_a_run_records_and_reads_back(backend, study):
     assert records["outcome"].value == {"status": "ok", "wall_time": None}
 
 
+def test_record_many_records_every_label_in_one_call(backend, study):
+    backend.declare(study, "p.power", role="output", kind="timeseries", unit="KiloW")
+    backend.declare(study, "x[1]", role="output", kind="scalar")
+    backend.declare(study, "outcome", role="output", kind="json")
+    run_id = backend.start_run(study, {"flexorch_tag": "a"})
+    backend.record_many(
+        run_id,
+        {
+            "p.power": list(zip(hours(3), [1.0, 2.0, 3.0], strict=True)),
+            "x[1]": 2.5,
+            "outcome": {"status": "ok"},
+        },
+    )
+    backend.finish_run(run_id)
+
+    records = {r.label: r for r in backend.records(study, run_id)}
+    assert sorted(records) == ["outcome", "p.power", "x[1]"]
+    assert [v for _, v in records["p.power"].rows] == [1.0, 2.0, 3.0]
+    assert records["x[1]"].value == 2.5
+    assert records["outcome"].value == {"status": "ok"}
+
+
+def test_record_many_refuses_an_undeclared_label(backend, study):
+    backend.declare(study, "x", role="output", kind="scalar")
+    run_id = backend.start_run(study, {})
+    with pytest.raises(StorageError):
+        backend.record_many(run_id, {"x": 1.0, "nope": 2.0})
+
+
 def test_timestamps_come_back_in_utc(backend, study):
     backend.declare(study, "v", role="output", kind="timeseries")
     run_id = backend.start_run(study, {})

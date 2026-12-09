@@ -105,7 +105,9 @@ def test_resample_aggregates_onto_a_coarser_step(stored):
 @pytest.mark.unit
 def test_end_stamps_are_the_default_except_for_results():
     assert ModelInput(dataset="ops").timestamp == "end"
-    assert ModelInput(streams=[{"source_id": "s", "ref_name": "a"}]).timestamp == "end"
+    assert (
+        ModelInput(streams=[{"source_id": "s", "stream_name": "a"}]).timestamp == "end"
+    )
     # A stored result is stamped like flex-pse, by each step's start.
     assert ModelInput(result="base", keys=["x"]).timestamp == "start"
     assert ModelInput(result="base", keys=["x"], timestamp="end").timestamp == "end"

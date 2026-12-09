@@ -2,7 +2,8 @@
 
 The orchestrator works on plain columns: a list of UTC timestamps and one list
 of values per column. This module turns a DataFrame of either kind into that,
-and back.
+and back. Data comes out as a flex-signal ``SignalFrame`` by default
+(``"signal"``); :mod:`flexorchestrator.signals` converts datasets.
 """
 
 import math
@@ -12,12 +13,13 @@ from typing import Any, Literal
 
 import pandas as pd
 import polars as pl
+from flexsignal import SignalFrame
 
 from flexorchestrator.backend.base import align, to_utc
 from flexorchestrator.errors import StorageError
 
-FrameKind = Literal["polars", "pandas"]
-FRAME_KINDS = ("polars", "pandas")
+FrameKind = Literal["signal", "polars", "pandas"]
+FRAME_KINDS = ("signal", "polars", "pandas")
 TIME = "time"
 """str: The name of the time column (polars) or index (pandas) on the way out."""
 
@@ -39,7 +41,7 @@ def check_frame(frame: Any) -> FrameKind:
     """Return ``frame`` if it names a frame kind.
 
     Raises:
-        ValueError: If ``frame`` isn't ``"polars"`` or ``"pandas"``.
+        ValueError: If ``frame`` isn't ``"signal"``, ``"polars"`` or ``"pandas"``.
     """
     if frame not in FRAME_KINDS:
         raise ValueError(f"frame must be one of {FRAME_KINDS}, not {frame!r}.")
@@ -96,7 +98,9 @@ def from_columns(
     Raises:
         ValueError: If ``frame`` isn't ``"polars"`` or ``"pandas"``.
     """
-    if check_frame(frame) == "polars":
+    if frame not in ("polars", "pandas"):
+        raise ValueError(f"frame must be 'polars' or 'pandas', not {frame!r}.")
+    if frame == "polars":
         data = {TIME: pl.Series(TIME, list(timestamps), dtype=pl.Datetime("us", "UTC"))}
         data.update(
             {
@@ -182,11 +186,18 @@ def model_frame(data: Any, frame: FrameKind) -> Any:
 
     Args:
         data: The values, with datetime timestamps.
-        frame: ``"polars"`` or ``"pandas"``.
+        frame: ``"signal"``, ``"polars"`` or ``"pandas"``. A SignalFrame's
+            streams carry their Pyomo units, and are stamped at the ``start`` of
+            each time step, as flex-pse's results are.
     """
     by_key = {
         s.key: dict(zip([to_utc(t) for t in s.timestamps], s.values, strict=True))
         for s in data.timeseries()
     }
     timestamps, columns = align(by_key, list(by_key))
-    return from_columns(timestamps, columns, frame)
+    if check_frame(frame) != "signal":
+        return from_columns(timestamps, columns, frame)
+    units = {s.key: s.unit_pyomo for s in data.timeseries() if s.unit_pyomo}
+    return SignalFrame.from_frame(
+        from_columns(timestamps, columns, "pandas"), units=units, timestamp="start"
+    )

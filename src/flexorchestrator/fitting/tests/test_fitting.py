@@ -1,7 +1,7 @@
 """fit_surrogate: selectors, preparation, regressors and what is stored.
 
 The memory backend runs these at the unit tier; scikit-learn fits without a
-solver. A stand-in for the general store tests the stream selectors here, and
+solver. Its general store tests the stream selectors here, and
 ``test_fitting_streams.py`` runs them against Acquirium.
 """
 
@@ -59,16 +59,29 @@ def fit(orch, **params):
 
 
 def test_a_selector_has_exactly_one_source():
-    assert Selector(dataset="a").source == "dataset"
+    assert Selector(dataset="a").kind == "dataset"
     for bad in (
         {},
         {"dataset": "a", "result": "b", "keys": ["k"]},
         {"result": "r"},
         {"study": "s", "resolve": "x"},
         {"columns": ["c"], "ref_uris": ["u"]},
+        {"dataset": "a", "source": "s"},
+        {"streams": ["FT_1"]},  # a stream name needs its source
     ):
         with pytest.raises(ValueError):
             Selector(**bad)
+
+
+def test_stream_names_take_their_source():
+    found = Selector(
+        source="s", streams=["FT_1", {"source_id": "t", "stream_name": "x"}]
+    )
+    assert [(s.source_id, s.stream_name) for s in found.streams] == [
+        ("s", "FT_1"),
+        ("t", "x"),
+    ]
+    assert Selector.model_validate(found.model_dump()) == found
 
 
 def test_a_dataset_selector_reads_columns_with_their_units(orch):
@@ -77,7 +90,7 @@ def test_a_dataset_selector_reads_columns_with_their_units(orch):
     assert len(found.frame) == 10
     assert str(found.frame.index.tz) == "UTC"
     assert found.units == {"permeate": "m^3/hr"}
-    assert found.provenance["source"] == "dataset"
+    assert found.provenance["kind"] == "dataset"
     assert found.provenance["rows"] == 10
 
 
@@ -151,7 +164,8 @@ def test_a_result_selector(orch):
     )
     assert found.frame["plant.ro.permeate"].tolist() == [2.0, 3.0]
     assert found.units == {"plant.ro.permeate": "m**3/h"}
-    assert found.provenance["source"] == "result"
+    assert found.provenance["kind"] == "result"
+    assert found.signal.meta["plant.ro.permeate"].source.startswith("result:sim@")
     with pytest.raises(FitError, match="has no timeseries"):
         selectors.load(orch, Selector(result="sim", keys=["nope"]))
     found = selectors.load(
@@ -160,85 +174,59 @@ def test_a_result_selector(orch):
     assert found.frame.shape == (1, 1)
 
 
-class StreamBackend(MemoryBackend):
-    """The memory backend plus a small general store."""
-
-    def __init__(self):
-        super().__init__()
-        stamps = [START + timedelta(hours=h) for h in range(4)]
-        self.streams = {
-            "urn:s#1": ("FT_1", "digester biogas volume", "M3-PER-DAY", stamps),
-            "urn:s#2": ("FT_2", "digester feed flow", "M3-PER-HR", stamps),
-            "urn:s#3": (None, "feed flow two", None, stamps[:2]),
-        }
-        self.queries = []
-
-    def stream_rows(self, ref, start=None, end=None):
-        return [
-            (t, float(i))
-            for i, t in enumerate(self.streams[ref][3])
-            if (start is None or t >= start) and (end is None or t <= end)
-        ]
-
-    def sparql_select(self, query):
-        self.queries.append(query)
-        return {"columns": ["ref"], "rows": [["urn:s#2"], ["urn:s#2"], [None]]}
-
-    def stream_info(self, refs):
-        unknown = (None, None, None, [])
-        return {
-            r: dict(
-                zip(
-                    ("name", "label", "unit"),
-                    self.streams.get(r, unknown)[:3],
-                    strict=True,
-                )
-            )
-            for r in refs
-        }
-
-    def stream_ref(self, source_id, ref_name):
-        return f"urn:{source_id}#{ref_name.removeprefix('FT_')}"
-
-    def find_streams(self, text):
-        return [
-            {"ref": r, "label": label, "point": "p"}
-            for r, (_, label, _, _) in self.streams.items()
-            if all(w in label for w in text.split())
-        ]
-
-
 @pytest.fixture
 def stream_orch():
-    orch = Orchestrator(StreamBackend(), environ={})
+    """The memory backend's general store with three streams of source ``s``."""
+    orch = Orchestrator(MemoryBackend(), environ={})
     orch.create_study("s")
+    stamps = [START + timedelta(hours=h) for h in range(4)]
+    frame = pd.DataFrame(
+        {
+            "FT_1": [0.0, 1.0, 2.0, 3.0],
+            "FT_2": [0.0, 1.0, 2.0, 3.0],
+            "FT_3": [0.0, 1.0, np.nan, np.nan],
+        },
+        pd.DatetimeIndex(stamps),
+    )
+    orch.store_streams(
+        "s",
+        frame,
+        units={"FT_1": "M3-PER-DAY", "FT_2": "M3-PER-HR"},
+        labels={
+            "FT_1": "digester biogas volume",
+            "FT_2": "digester feed flow",
+            "FT_3": "feed flow two",
+        },
+    )
     return orch
 
 
+def ref(orch, name, source="s"):
+    return orch.backend.stream_ref(source, name)
+
+
 def test_ref_uri_selectors_read_streams(stream_orch):
-    found = selectors.load(stream_orch, Selector(ref_uris=["urn:s#1", "urn:s#3"]))
-    assert list(found.frame.columns) == ["FT_1", "3"]
-    assert found.units == {"FT_1": "meter**3/day", "3": None}
-    assert found.frame["3"].isna().sum() == 2
-    assert found.provenance["refs"] == {"FT_1": "urn:s#1", "3": "urn:s#3"}
+    refs = [ref(stream_orch, "FT_1"), ref(stream_orch, "FT_3")]
+    found = selectors.load(stream_orch, Selector(ref_uris=refs))
+    assert list(found.frame.columns) == ["FT_1", "FT_3"]
+    assert found.units == {"FT_1": "meter**3/day", "FT_3": None}
+    assert found.frame["FT_3"].isna().sum() == 2
+    assert found.provenance["refs"] == {"FT_1": refs[0], "FT_3": refs[1]}
+    assert found.signal.meta["FT_1"].source == refs[0]
+    assert found.signal.meta["FT_1"].description == "digester biogas volume"
 
 
 def test_streams_selectors_name_streams_by_source(stream_orch):
-    found = selectors.load(
-        stream_orch,
-        Selector(
-            streams=[
-                {"source_id": "s", "ref_name": "FT_2"},
-                {"source_id": "s", "ref_name": "FT_1"},
-            ]
-        ),
-    )
+    found = selectors.load(stream_orch, Selector(source="s", streams=["FT_2", "FT_1"]))
     assert list(found.frame.columns) == ["FT_2", "FT_1"]
-    assert found.provenance["refs"] == {"FT_2": "urn:s#2", "FT_1": "urn:s#1"}
+    assert found.provenance["refs"] == {
+        "FT_2": ref(stream_orch, "FT_2"),
+        "FT_1": ref(stream_orch, "FT_1"),
+    }
+    pairs = Selector(streams=[{"source_id": "s", "stream_name": "FT_2"}])
+    assert list(selectors.load(stream_orch, pairs).frame.columns) == ["FT_2"]
     with pytest.raises(FitError, match="no stream 'FT_9' from source 's'"):
-        selectors.load(
-            stream_orch, Selector(streams=[{"source_id": "s", "ref_name": "FT_9"}])
-        )
+        selectors.load(stream_orch, Selector(source="s", streams=["FT_9"]))
 
 
 def test_resolve_needs_exactly_one_stream(stream_orch):
@@ -246,7 +234,7 @@ def test_resolve_needs_exactly_one_stream(stream_orch):
         stream_orch, Selector(resolve="biogas", rename={"*": "biogas_volume"})
     )
     assert list(found.frame.columns) == ["biogas_volume"]
-    assert found.provenance["refs"] == {"biogas_volume": "urn:s#1"}
+    assert found.provenance["refs"] == {"biogas_volume": ref(stream_orch, "FT_1")}
     assert found.provenance["label"] == "digester biogas volume"
     with pytest.raises(FitError, match="matched 2 streams"):
         selectors.load(stream_orch, Selector(resolve="feed flow"))
@@ -255,6 +243,13 @@ def test_resolve_needs_exactly_one_stream(stream_orch):
 
 
 def test_sparql_selectors_only_read(stream_orch):
+    with pytest.raises(FitError, match="has no SPARQL"):
+        selectors.load(stream_orch, Selector(sparql="SELECT ?ref WHERE {}"))
+    two = ref(stream_orch, "FT_2")
+    stream_orch.backend.sparql_select = lambda q: {
+        "columns": ["ref"],
+        "rows": [[two], [two], [None]],
+    }
     found = selectors.load(stream_orch, Selector(sparql="SELECT ?ref WHERE {}"))
     assert list(found.frame.columns) == ["FT_2"]
     for query in ("INSERT DATA { <a> <b> <c> }", "DESCRIBE <a>"):
@@ -266,21 +261,21 @@ def test_sparql_selectors_only_read(stream_orch):
 
 
 def test_two_streams_with_one_name(stream_orch):
-    stream_orch.backend.streams["urn:s#4"] = ("FT_1", "x", None, [START])
+    stream_orch.store_streams("t", pd.DataFrame({"FT_1": [1.0]}, [START]))
     with pytest.raises(FitError, match="both named 'FT_1'"):
-        selectors.load(stream_orch, Selector(ref_uris=["urn:s#1", "urn:s#4"]))
-
-
-def test_stream_selectors_need_a_general_store(orch):
-    with pytest.raises(FitError, match="doesn't have; use the Acquirium backend"):
-        selectors.load(orch, Selector(ref_uris=["urn:x"]))
+        selectors.load(
+            stream_orch,
+            Selector(
+                ref_uris=[ref(stream_orch, "FT_1"), ref(stream_orch, "FT_1", "t")]
+            ),
+        )
 
 
 # Preparation
 
 
-def selected(frame, units=None):
-    return selectors.Selected(frame, units or dict.fromkeys(frame.columns))
+def selected(frame, units=None, timestamp="end"):
+    return selectors.Selected.from_frame(frame, units, timestamp=timestamp)
 
 
 def test_prepare_aligns_and_hashes():
@@ -350,9 +345,7 @@ def ramp(first, last, freq="1h"):
 
 def part(frame, timestamp="end", column=None):
     frame = frame.rename(columns={"x": column}) if column else frame
-    found = selected(frame)
-    found.timestamp = timestamp
-    return found
+    return selected(frame, timestamp=timestamp)
 
 
 def test_end_stamped_rows_are_labelled_by_their_period_start():
@@ -555,8 +548,8 @@ def test_a_multilinear_fit_is_stored_with_its_fit_run(orch):
     assert record.metrics["r2"] > 0.99
     assert record.n_samples == 48
     spec = orch.surrogate_spec("ro_linear")
-    assert spec.spec["data"]["input_variables"] == {"permeate": "m^3/hr"}
-    assert spec.spec["data"]["output_variables"] == {"power_electrical": "kW"}
+    assert spec.spec["config"]["input_variables"] == {"permeate": "m^3/hr"}
+    assert spec.spec["config"]["output_variables"] == {"power_electrical": "kW"}
     assert spec.spec_hash == record.spec_hash
     spec_run = orch._latest("ro_linear", "surrogate_spec")
     assert spec_run.metadata["fit_run_id"] == record.run_id
@@ -573,6 +566,7 @@ def test_a_multilinear_fit_is_stored_with_its_fit_run(orch):
         "keys": None,
         "ref_uris": None,
         "streams": None,
+        "source": None,
         "resolve": None,
         "sparql": None,
         "start": None,
@@ -609,7 +603,7 @@ def test_variants_share_the_data_and_render_tags(orch):
     assert len(calls) == 4  # X and y once for the full data, once for "early"
     average = orch.surrogate_spec("ro_average").spec
     assert average["surrogate_type"] == "constant_intensity"
-    assert average["data"]["input_variables"] == {"permeate": "m^3/hr"}
+    assert average["config"]["input_variables"] == {"permeate": "m^3/hr"}
     assert summary["ro_early"].n_samples == 24
     assert summary["ro_average"].data_hash == summary["ro_linear"].data_hash
 

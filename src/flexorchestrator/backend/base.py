@@ -162,6 +162,18 @@ class StorageBackend(Protocol):
                 the value doesn't fit the variable's kind.
         """
 
+    def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
+        """Record several values in a running run: ``{label: value}``, in order.
+
+        The same as :meth:`record` for each, but a backend sends them together:
+        Acquirium records them in as few requests as it can, which matters for
+        a run with many variables (a wide dataset, a result with many series).
+
+        Raises:
+            StorageError: As :meth:`record`, for any of them; a label that isn't
+                declared is caught before anything is recorded.
+        """
+
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
 
@@ -213,30 +225,93 @@ class StorageBackend(Protocol):
         """
 
 
-class StreamStore(Protocol):
-    """Optional: a backend that also reads the general store's streams.
+STREAM_FIELDS = (
+    "source_id",
+    "stream_name",
+    "label",
+    "property_uri",
+    "unit",
+    "source_unit",
+)
+"""tuple[str, ...]: What :meth:`StreamStore.stream_info` tells about a stream."""
 
-    Streams outside the experiment ledger (a plant historian's, say) are what
-    the ``ref_uris``, ``streams``, ``resolve`` and ``sparql`` fit selectors
-    read. The Acquirium backend has them; the memory backend doesn't. This
-    protocol documents the methods; the selectors check for them with
-    ``hasattr``.
+
+class StreamStore(Protocol):
+    """The general store: streams outside the experiment ledger.
+
+    A plant historian's streams, say, or raw data a user loads with
+    :meth:`~flexorchestrator.Orchestrator.store_streams`. Each stream is named
+    by its ``source_id`` (the datasource) and its ``stream_name`` within it,
+    has a ``label`` (``"Feed flow"``), may measure a ``property_uri``, and
+    keeps its unit twice: ``unit``, the QUDT key, when it has one, and
+    ``source_unit``, as it was given. A stream's samples are numbers; it has
+    no flags or history.
+
+    Every backend has one: Acquirium's general store, or one in the memory or
+    files backend (:class:`~flexorchestrator.backend.streams.LocalStreams`),
+    which has no SPARQL.
     """
+
+    def stream_ref(self, source_id: str, stream_name: str) -> str:
+        """Return the reference URI of ``source_id``'s stream ``stream_name``.
+
+        It's derived from the two names, so the stream needn't exist.
+        """
+
+    def register_streams(
+        self, source_id: str, streams: Sequence[Mapping[str, Any]]
+    ) -> dict[str, str]:
+        """Declare streams of ``source_id``; return ``{stream_name: ref}``.
+
+        Each item has ``stream_name`` and, optionally, ``label`` (by default
+        the stream name), ``property_uri``, ``unit`` (a QUDT key) and
+        ``source_unit``. Registering a stream again updates its label and
+        property.
+
+        Raises:
+            StorageError: If a stream is registered again with a unit it can't
+                be converted to.
+        """
+
+    def write_stream_rows(
+        self,
+        source_id: str,
+        rows: Mapping[str, Sequence[Row]],
+        *,
+        replace: bool = False,
+    ) -> int:
+        """Write samples to registered streams; return how many were written.
+
+        A sample at a stamp the stream has replaces it. With ``replace``, each
+        stream named keeps exactly the samples given.
+        """
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples between ``start`` and ``end``, oldest first."""
 
-    def sparql_select(self, query: str) -> dict[str, Any]:
-        """Run a read-only SPARQL query; return ``{"columns", "rows"}``."""
-
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
-        """Return ``{ref: {"name", "label", "unit"}}``; the unit is a QUDT key."""
+        """Return ``{ref: {field: value}}`` for :data:`STREAM_FIELDS`.
+
+        ``unit`` is a QUDT key, the unit :meth:`stream_rows` gives values in.
+        A stream the store doesn't have gets ``None`` for every field.
+        """
+
+    def stream_refs(self, source_id: str) -> list[str]:
+        """Return the reference URIs of every stream of ``source_id``."""
 
     def find_streams(self, text: str) -> list[dict[str, Any]]:
-        """Return ``[{"ref", "label", "point"}]`` for streams matching ``text``."""
+        """Return ``[{"ref", "label", "property_uri"}]`` for streams matching ``text``.
 
-    def stream_ref(self, source_id: str, ref_name: str) -> str:
-        """Return the reference URI of ``source_id``'s stream ``ref_name``."""
+        A label equal to ``text`` (ignoring case) wins; failing that, every
+        label containing all of its words. Sorted by label.
+        """
+
+    def sparql_select(self, query: str) -> dict[str, Any]:
+        """Run a read-only SPARQL query; return ``{"columns", "rows"}``.
+
+        Raises:
+            StorageError: If the store has no SPARQL (memory and files).
+        """
 
 
 def to_utc(when: Any) -> datetime:

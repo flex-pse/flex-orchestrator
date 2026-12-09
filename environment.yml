@@ -11,14 +11,13 @@ dependencies:
   - highspy=1.15
   - pip
   - pip:
-      # flex-pse 0.3.1 (upstream tag eec0ddc; flowsheet spec schema 0.1.1, flexdesign,
-      # storage `cyclic` options)
-      - "flex-pse[parameterize,solvers] @ git+https://github.com/flex-pse/flex-pse.git@eec0ddc620195cb610d9bacc3bbc3c37c828b508"
+      # flex-pse 0.4.0 (upstream tag 164b73c; idaes-pse 2.13)
+      - "flex-pse[parameterize,solvers] @ git+https://github.com/flex-pse/flex-pse.git@164b73ce5e0d51e260ed7a2818208df5a4353bae"
       # Ray 2.60.0 crashes in ray.shutdown() on Windows; drop this once a newer one doesn't.
       - "ray<2.60"
-      # Acquirium main (b7f6fc8, 2026-11-09, the v0.4.0a9 release commit), pinned by SHA.
+      # Acquirium main (cbf6020, 2026-11-25, just after the v0.4.1 release), pinned by SHA.
       # We track main rather than PyPI; move the SHA forward deliberately and rerun the suite.
-      - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@b7f6fc8a764345dd172e9217cc25f255255493ad"
+      - "acquirium @ git+https://github.com/DataDrivenCPS/acquirium.git@cbf6020b1ce423f9ffad55de9e9d9947e519812a"
       # flex-signal main (7e9b12c, 2026-12, PR #6 merged), pinned by SHA: it isn't
       # released yet. Move the SHA forward deliberately and rerun the suite.
       - "flex-signal @ git+https://github.com/flex-pse/flex-signal.git@7e9b12c2c3f09c09e38d052baaf9f64a00ded3ac"

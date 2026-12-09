@@ -104,8 +104,8 @@ def fit(
         raise FitError(
             f"Regressor {regressor!r} rejects params {params}: {exc}"
         ) from exc
-    inputs = {c: units.get(c) for c in X.columns}
-    output = units.get(y.columns[0])
+    inputs = {c: _flexpse_units(units.get(c)) for c in X.columns}
+    output = _flexpse_units(units.get(y.columns[0]))
     unit_args = {"input_units": inputs, "output_units": output}
     fit_args = _unit_args(model.fit, unit_args, regressor)
     try:
@@ -138,6 +138,16 @@ def fit(
         data_window=[_iso(w) for w in window],
         diagnostics=_plain(dict(diagnostics or {})),
     )
+
+
+def _flexpse_units(units: str | None) -> str | None:
+    """Write ``units``' exponents with ``^``, as flex-pse parses them.
+
+    A stream's units are pint's (``"meter**3/hour"``). flex-pse 0.4.0's
+    ``parse_units`` says it takes ``**`` exponents too, but splits on ``*``
+    first, so it can't; ``"meter^3/hour"`` is the same unit.
+    """
+    return None if units is None else units.replace("**", "^")
 
 
 def _unit_args(method: Any, unit_args: dict[str, Any], regressor: str) -> dict:

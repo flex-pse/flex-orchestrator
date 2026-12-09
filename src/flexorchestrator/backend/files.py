@@ -18,6 +18,9 @@ The folder::
         <n>.parquet                       # the n-th record: a timeseries
                                           # (time, value) or a table
         <n>.bin                           # the n-th record: a file's bytes
+    streams/                              # the general store
+      streams.json                        # every stream: its ref and fields
+      <hash>.parquet                      # one stream's samples (time, value)
 
 A study's directory is its name, with anything but letters, digits, ``_``,
 ``.`` and ``-`` made ``_``, plus a short hash of the name itself, so names that
@@ -53,12 +56,14 @@ from flexorchestrator.backend.base import (
     FileValue,
     Record,
     Role,
+    Row,
     Run,
     RunStatus,
     Variable,
     VariableKind,
     to_utc,
 )
+from flexorchestrator.backend.streams import LocalStreams
 from flexorchestrator.errors import StorageError
 
 FORMAT = "flexorch-files"
@@ -118,6 +123,12 @@ class FileBackend:
         self._runs: dict[str, _Run] = {}
         self._seq = 0  # the order runs started in, across reopenings
         self._open()
+        self._general = LocalStreams(
+            self.path / "streams",
+            write_json=_write_json,
+            atomic=_atomic,
+            load_json=_load,
+        )
 
     def define_study(self, name: str) -> None:
         """Create the study if it doesn't exist."""
@@ -243,6 +254,16 @@ class FileBackend:
             entry.records[label] = item
             self._write_run(entry)
 
+    def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
+        """Record several values in a running run, in order (see :meth:`record`)."""
+        with self._lock:
+            entry = self._running(run_id)
+            for label in values:
+                if self.variable(entry.study, label) is None:
+                    raise StorageError(f"Variable {label!r} isn't declared.")
+            for label, value in values.items():
+                self.record(run_id, label, value)
+
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
         self._end(run_id, "succeeded", None)
@@ -313,6 +334,54 @@ class FileBackend:
             for item in sorted(entry.records.values(), key=lambda i: i["n"])
             if labels is None or item["label"] in labels
         ]
+
+    # The general store (see :mod:`flexorchestrator.backend.streams`).
+
+    def stream_ref(self, source_id: str, stream_name: str) -> str:
+        """Return the reference URI of ``source_id``'s stream ``stream_name``."""
+        return self._general.stream_ref(source_id, stream_name)
+
+    def register_streams(
+        self, source_id: str, streams: Sequence[Mapping[str, Any]]
+    ) -> dict[str, str]:
+        """Declare streams of ``source_id``; return ``{stream_name: ref}``."""
+        with self._lock:
+            return self._general.register_streams(source_id, streams)
+
+    def write_stream_rows(
+        self,
+        source_id: str,
+        rows: Mapping[str, Sequence[Row]],
+        *,
+        replace: bool = False,
+    ) -> int:
+        """Write samples to registered streams; return how many were written."""
+        with self._lock:
+            return self._general.write_stream_rows(source_id, rows, replace=replace)
+
+    def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
+        """Return a stream's samples between ``start`` and ``end``, oldest first."""
+        with self._lock:
+            return self._general.stream_rows(ref, start, end)
+
+    def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Return each stream's source, name, label, property and units."""
+        with self._lock:
+            return self._general.stream_info(refs)
+
+    def stream_refs(self, source_id: str) -> list[str]:
+        """Return the reference URIs of every stream of ``source_id``."""
+        with self._lock:
+            return self._general.stream_refs(source_id)
+
+    def find_streams(self, text: str) -> list[dict[str, Any]]:
+        """Return the streams whose label matches ``text``."""
+        with self._lock:
+            return self._general.find_streams(text)
+
+    def sparql_select(self, query: str) -> dict[str, Any]:
+        """Refuse: there is no plant graph (use the Acquirium backend)."""
+        return self._general.sparql_select(query)
 
     def _open(self) -> None:
         marker = self.path / MARKER

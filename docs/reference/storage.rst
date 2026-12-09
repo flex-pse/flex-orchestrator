@@ -14,8 +14,12 @@ Backends
 
 .. autoclass:: flexorchestrator.backend.base.StreamStore
 
+.. automodule:: flexorchestrator.backend.streams
+
 What is stored
 --------------
+
+.. automodule:: flexorchestrator.access
 
 .. automodule:: flexorchestrator.data
 
