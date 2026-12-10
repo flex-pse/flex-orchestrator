@@ -160,7 +160,7 @@
     },
     "Selector": {
       "additionalProperties": false,
-      "description": "Where one or more columns of fit data come from.\n\nExactly one source key is set:\n\n- ``dataset`` (with optional ``study`` and ``columns``): a dataset of this\n  study, or of another study in the same store;\n- ``result`` (with ``keys``): exported values of a stored result;\n- ``ref_uris``: streams of the general store, by reference URI;\n- ``streams``: streams of the general store, by ``source_id`` and\n  ``ref_name``;\n- ``resolve``: the one general-store stream whose label matches this text;\n- ``sparql``: a read-only SPARQL ``SELECT`` whose first column is stream\n  references.\n\nAttributes:\n    start: Only samples stamped at or after this time.\n    end: Only samples stamped at or before this time.\n    units: Units to convert to: one for every column, or ``{column: unit}``\n        (after ``rename``). A Pyomo unit (``\"m^3/hr\"``) or a QUDT key\n        (``\"M3-PER-HR\"``).\n    rename: ``{column: new name}``, or ``{\"*\": name}`` for a selector with\n        one column. The surrogate's variable names are the column names,\n        so they must be the unit's variable names.\n    timestamp: What a sample's timestamp marks: the ``end`` or the\n        ``start`` of the period its value describes. flex-pse stamps a\n        step by its start (the step stamped 17:00 runs 17:00 to 18:00),\n        so ``end`` data is moved one period earlier to line up with it:\n        a model input's step ``t`` takes the samples stamped in\n        ``(t, t + dt]``, and a fit labels each row by its period's start.\n        ``end`` fits measured data: an instantaneous reading, or an\n        average over the period just ended (meters, SCADA, historians,\n        hour-ending prices). ``start`` fits data stamped like flex-pse:\n        Green Button interval data, or a stored flex-pse result (each\n        value returns to its own step, rates and states alike). Unset,\n        it's ``start`` for a ``result`` selector and ``end`` for any\n        other. flex-signal's ``StreamMeta.timestamp`` is the same.",
+      "description": "Where one or more columns of stored data come from.\n\n:meth:`~flexorchestrator.Orchestrator.get_data` reads one, and so do fits\nand model inputs. Exactly one of these keys (``KINDS``) is set:\n\n- ``dataset`` (with optional ``study`` and ``columns``): a dataset of this\n  study, or of another study in the same store;\n- ``result`` (with ``keys``): exported values of a stored result;\n- ``ref_uris``: streams of the general store, by reference URI;\n- ``streams``: streams of the general store, by name: stream names of\n  one ``source`` (``{\"source\": \"historian\", \"streams\": [\"FT_101\"]}``), or\n  ``{source_id, stream_name}`` pairs, which can name several sources;\n- ``resolve``: the one general-store stream whose label matches this text;\n- ``sparql``: a read-only SPARQL ``SELECT`` whose first column is stream\n  references.\n\nAttributes:\n    source: The datasource the ``streams`` names belong to; only with\n        ``streams``.\n    start: Only samples stamped at or after this time.\n    end: Only samples stamped at or before this time.\n    units: Units to convert to: one for every column, or ``{column: unit}``\n        (after ``rename``). A Pyomo unit (``\"m^3/hr\"``) or a QUDT key\n        (``\"M3-PER-HR\"``).\n    rename: ``{column: new name}``, or ``{\"*\": name}`` for a selector with\n        one column. The surrogate's variable names are the column names,\n        so they must be the unit's variable names.\n    timestamp: What a sample's timestamp marks: the ``end`` or the\n        ``start`` of the period its value describes. flex-pse stamps a\n        step by its start (the step stamped 17:00 runs 17:00 to 18:00),\n        so ``end`` data is moved one period earlier to line up with it:\n        a model input's step ``t`` takes the samples stamped in\n        ``(t, t + dt]``, and a fit labels each row by its period's start.\n        ``end`` fits measured data: an instantaneous reading, or an\n        average over the period just ended (meters, SCADA, historians,\n        hour-ending prices). ``start`` fits data stamped like flex-pse:\n        Green Button interval data, or a stored flex-pse result (each\n        value returns to its own step, rates and states alike). Unset,\n        it's ``start`` for a ``result`` selector and ``end`` for any\n        other. flex-signal's ``StreamMeta.timestamp`` is the same.",
       "properties": {
         "columns": {
           "anyOf": [
@@ -263,6 +263,18 @@
           "default": null,
           "title": "Result"
         },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
         "sparql": {
           "anyOf": [
             {
@@ -292,7 +304,14 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/StreamName"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StreamName"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "type": "array"
             },
@@ -355,20 +374,20 @@
     },
     "StreamName": {
       "additionalProperties": false,
-      "description": "A general-store stream by the names its driver registered it with.\n\nAttributes:\n    source_id: The datasource, e.g. ``\"historian\"``.\n    ref_name: The stream's name in that source, e.g. ``\"FT_101\"``.",
+      "description": "A general-store stream by the names it was registered with (Acquirium's).\n\nAttributes:\n    source_id: The datasource, e.g. ``\"historian\"``.\n    stream_name: The stream's name in that source, e.g. ``\"FT_101\"``.",
       "properties": {
-        "ref_name": {
-          "title": "Ref Name",
-          "type": "string"
-        },
         "source_id": {
           "title": "Source Id",
+          "type": "string"
+        },
+        "stream_name": {
+          "title": "Stream Name",
           "type": "string"
         }
       },
       "required": [
         "source_id",
-        "ref_name"
+        "stream_name"
       ],
       "title": "StreamName",
       "type": "object"

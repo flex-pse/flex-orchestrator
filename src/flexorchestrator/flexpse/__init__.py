@@ -3,7 +3,7 @@
 This is the only package that imports flex-pse. Nothing else imports it
 directly: :data:`~flexorchestrator.hooks.DEFAULT_HOOKS` refers to these
 functions by import string, so the rest of the library works without flex-pse
-installed. Specs are flex-pse flowsheet specs (schema ``0.1.1``; older specs migrate on
+installed. Specs are flex-pse flowsheet specs (schema ``0.2.0``; older specs migrate on
 load).
 """
 

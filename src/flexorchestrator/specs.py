@@ -249,12 +249,12 @@ def detect_format(spec: Mapping[str, Any]) -> str:
         ``"flex-pse.design"`` for a flex-pse design study, otherwise ``"json"``.
 
     Example:
-        >>> detect_format({"surrogate_type": "multilinear", "data": {}})
+        >>> detect_format({"surrogate_type": "multilinear", "parameters": {}})
         'flex-pse.surrogate'
     """
     if "elements" in spec and "schema_version" in spec:
         return f"{FLEXPSE_FLOWSHEET}/{spec['schema_version']}"
-    if "surrogate_type" in spec and "data" in spec:
+    if "surrogate_type" in spec:
         return FLEXPSE_SURROGATE
     if is_design_spec(spec):
         return FLEXPSE_DESIGN
@@ -274,7 +274,7 @@ def validate_spec(spec: dict[str, Any], spec_format: str) -> dict[str, Any] | No
 
     Args:
         spec: A JSON spec.
-        spec_format: Its format, e.g. ``"flex-pse.flowsheet/0.1.1"``. The part
+        spec_format: Its format, e.g. ``"flex-pse.flowsheet/0.2.0"``. The part
             before ``/`` picks the validator.
 
     Returns:

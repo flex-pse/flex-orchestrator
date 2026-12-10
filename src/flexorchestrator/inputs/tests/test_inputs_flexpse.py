@@ -84,13 +84,12 @@ def historian(acquirium_local):
     """Two pump-flow streams of one datasource, hourly over the demo's day."""
     key = uuid.uuid4().hex[:8]
     source = f"plant_{key}"
-    acquirium_local.register_datasource(source)
     acquirium_local.register_streams(
         [
             {
-                "point_uri": f"urn:test:{key}:{name}",
+                "property_uri": f"urn:test:{key}:{name}",
                 "source_id": source,
-                "ref_name": name,
+                "stream_name": name,
                 "label": f"pump flow {name} {key}",
                 "unit": "M3-PER-HR",
                 "value_kind": "numeric",
@@ -114,7 +113,7 @@ def test_streams_set_the_pump_flow_on_acquirium(
 
     def line(name):
         return {
-            "streams": [{"source_id": historian, "ref_name": name}],
+            "streams": [{"source_id": historian, "stream_name": name}],
             "timestamp": "start",
             "rename": {"*": FLOW},
         }

@@ -450,6 +450,47 @@ def test_orchestrator_passes_its_environ_to_connect(monkeypatch):
     assert seen == [STACK]
 
 
+def test_with_no_store_named_the_orchestrator_uses_files(monkeypatch, tmp_path):
+    from flexorchestrator.backend import FileBackend
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "flexorchestrator.orchestrator.connect",
+        lambda **kwargs: pytest.fail("Acquirium isn't the default"),
+    )
+    orch = Orchestrator(environ={})
+    assert isinstance(orch.backend, FileBackend)
+    assert orch.backend.path == tmp_path / ".flexorch" / "files"
+    with pytest.raises(ValueError, match="db_credentials need a Postgres store"):
+        Orchestrator(db_credentials=DBCredentials("u"), environ={})
+
+
+def test_postgres_is_picked_by_argument_or_environment(monkeypatch):
+    opened = []
+
+    class FakePostgres(MemoryBackend):
+        def __init__(self, url, *, credentials=None, environ=None):
+            super().__init__()
+            self.url, self.closed = url, False
+            opened.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        "flexorchestrator.backend.postgres.PostgresBackend", FakePostgres
+    )
+    with Orchestrator(postgres="postgresql://u@h/db", environ={}) as orch:
+        assert orch.backend is opened[0] and orch.connection is None
+    assert opened[0].closed  # the orchestrator opened it, so it closes it
+    Orchestrator(environ={"FLEXORCH_POSTGRES_URL": "postgresql://u@h/x"})
+    assert opened[1].url == "postgresql://u@h/x"
+    with pytest.raises(ValueError, match="don't combine it with Acquirium"):
+        Orchestrator(postgres="postgresql://u@h/db", data_dir="/srv", environ={})
+    with pytest.raises(ValueError, match="don't combine it with Acquirium"):
+        Orchestrator(postgres="postgresql://u@h/db", environ=STACK)
+
+
 def test_a_backend_and_connection_arguments_conflict():
     with pytest.raises(ValueError, match="either a backend or connection"):
         Orchestrator(MemoryBackend(), db=DB)

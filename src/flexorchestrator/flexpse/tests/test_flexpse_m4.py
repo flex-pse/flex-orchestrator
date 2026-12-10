@@ -55,29 +55,44 @@ def test_predict_surrogate():
     X = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
     linear = {
         "surrogate_type": "multilinear",
-        "data": {"coefficients": {"intercept": 1.0, "a": 2.0, "a*b": 0.5}},
+        "config": {"terms": ["a", "a*b"]},
+        "parameters": _parameters(intercept=1.0, a=2.0, **{"a*b": 0.5}),
     }
     assert predict_surrogate(linear, X) == [4.5, 9.0]
     constant = {
         "surrogate_type": "constant_intensity",
-        "data": {"coefficients": {"energy_intensity": 3.0}},
+        "parameters": _parameters(energy_intensity=3.0),
     }
     assert predict_surrogate(constant, X[["a"]]) == [3.0, 6.0]
     with pytest.raises(FitError, match="one input column"):
         predict_surrogate(constant, X)
-    for coefficients in ({}, {"a": 1.0, "b": 2.0}):
+    for values in ({}, {"a": 1.0}):
         bad = {
             "surrogate_type": "constant_intensity",
-            "data": {"coefficients": coefficients},
+            "parameters": _parameters(**values),
         }
-        with pytest.raises(FitError, match="one coefficient"):
+        with pytest.raises(FitError, match="an energy_intensity"):
             predict_surrogate(bad, X[["a"]])
     with pytest.raises(FitError, match="needs column 'c'"):
         predict_surrogate(
-            {"surrogate_type": "multilinear", "data": {"coefficients": {"c": 1}}}, X
+            {
+                "surrogate_type": "multilinear",
+                "config": {"terms": ["c"]},
+                "parameters": _parameters(c=1.0),
+            },
+            X,
+        )
+    with pytest.raises(FitError, match="term 'b' has no parameter"):
+        predict_surrogate(
+            {"surrogate_type": "multilinear", "config": {"terms": ["b"]}}, X
         )
     with pytest.raises(FitError, match="Can't evaluate a 'arima'"):
-        predict_surrogate({"surrogate_type": "arima", "data": {}}, X)
+        predict_surrogate({"surrogate_type": "arima"}, X)
+
+
+def _parameters(**values: float) -> dict:
+    """A surrogate spec's ``parameters``: each value, fixed."""
+    return {name: {"value": value, "fixed": True} for name, value in values.items()}
 
 
 def test_overrides_edit_costing_fields(demo_spec):

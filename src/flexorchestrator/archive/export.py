@@ -224,20 +224,26 @@ def dataset_files(orch: Any, wanted: set[str] | None) -> Iterator[DatasetFile]:
         if wanted is not None and name not in wanted:
             continue
         [manifest] = orch.backend.records(ledger, run.run_id, labels=[MANIFEST])
-        timestamps, values = datasets.read(orch.backend, ledger, run.run_id, name, None)
-        units = manifest.value.get("units", {})
-        keys = manifest.value.get("qudt_units", {})
+        signal = datasets.read(orch.backend, ledger, run.run_id, name, None)
+        keys = manifest.value.get("units", {})
+        texts = manifest.value.get("source_units", {})
+        values, flags = signal.values, signal.flags
         yield DatasetFile(
             name=name,
             run_id=run.run_id,
             created_at=_iso(run.started_at),
             created_by=run.metadata.get("flexorch_user"),
-            time_index=[_iso(when) for when in timestamps],
+            time_index=[_iso(when) for when in signal.index.to_pydatetime()],
             columns={
                 column: DatasetColumn(
-                    unit=units.get(column), qudt_unit=keys.get(column), values=v
+                    unit=keys.get(column),
+                    source_unit=texts.get(column),
+                    values=[None if v != v else float(v) for v in values[column]],
+                    flags=(
+                        [int(b) for b in flags[column]] if flags[column].any() else None
+                    ),
                 )
-                for column, v in values.items()
+                for column in signal.columns
             },
             metadata=dict(run.metadata),
             manifest=dict(manifest.value),

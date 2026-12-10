@@ -761,10 +761,14 @@ def _(mo):
     mo.md(r"""
     ## Where next
 
-    - **Acquirium.** To keep everything in Acquirium instead of a folder,
-      only the first line changes: `Orchestrator()` connects to the store
-      that `FLEXORCH_ACQUIRIUM_URL` names, or `Orchestrator(data_dir=...)`
-      starts one locally. The rest of this notebook runs as it is.
+    - **Another store.** To keep everything in a database instead of a
+      folder, only the first line changes:
+      `Orchestrator(postgres="postgresql://flexorch@127.0.0.1/flexorch")`
+      uses a Postgres server (`flex-orch postgres start` runs one locally),
+      and `Orchestrator(data_dir=...)` starts an Acquirium. With
+      `FLEXORCH_POSTGRES_URL` or `FLEXORCH_ACQUIRIUM_URL` set,
+      `Orchestrator()` connects to that store. The rest of this notebook runs
+      as it is.
     - [2. Model inputs](02_model_inputs.py): set model variables from stored
       data, and see how it's lined up with the model's time steps.
     - [3. Surrogates](03_surrogates.py): fit the RO's energy from the

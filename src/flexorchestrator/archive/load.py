@@ -131,7 +131,7 @@ class LoadedResult(results.ResultReads):
         return results.convert(data, units) if units else data
 
     def to_frame(
-        self, frame: frames.FrameKind = "polars", units: Mapping[str, str] | None = None
+        self, frame: frames.FrameKind = "signal", units: Mapping[str, str] | None = None
     ) -> Any:
         """Return the timeseries as one table, a column per key."""
         return frames.model_frame(self.data(units), frame)

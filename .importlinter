@@ -68,6 +68,9 @@ source_modules =
     flexorchestrator.backend.base
     flexorchestrator.backend.memory
     flexorchestrator.backend.files
+    flexorchestrator.backend.postgres
+    flexorchestrator.credentials
+    flexorchestrator.pg_service
     flexorchestrator.ext
     flexorchestrator.fitting
     flexorchestrator.inputs

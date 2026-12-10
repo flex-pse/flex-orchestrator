@@ -36,11 +36,12 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import Any, Literal, Self
 
+from flexorchestrator import access, frames, results, signals, spec_store
 from flexorchestrator import data as datasets
-from flexorchestrator import frames, results, spec_store
 from flexorchestrator.assets import collect_assets, find_assets, materialize_spec
 from flexorchestrator.backend.base import StorageBackend, to_utc
 from flexorchestrator.connection import Connection, DBCredentials, connect
@@ -98,6 +99,8 @@ _VERSION_KEYS = {
     "acquirium": "acquirium_version",
 }
 """dict: Distribution -> the run metadata key recording its version."""
+DEFAULT_FILES = os.path.join(".flexorch", "files")
+"""str: The folder ``Orchestrator()`` keeps its store in, with no store named."""
 RESULT_KIND = "result"
 MODEL_SPEC = "model_spec"
 SURROGATE_SPEC = "surrogate_spec"
@@ -239,8 +242,9 @@ class ResultHandle(results.ResultReads):
         :meth:`~flexorchestrator.results.ResultReads.scalars`.
 
         Args:
-            frame: ``"polars"`` or ``"pandas"``; the orchestrator's default if
-                omitted.
+            frame: ``"signal"``, ``"polars"`` or ``"pandas"``; the
+                orchestrator's default if omitted. A SignalFrame's streams carry
+                their Pyomo units and are stamped at the start of each step.
             units: Units to convert to, as in :meth:`data`.
         """
         return frames.model_frame(self.data(units), frame or self._orch.frame)
@@ -324,30 +328,40 @@ class ResultHandle(results.ResultReads):
 class Orchestrator:
     """Studies, model results and hooks on one storage backend.
 
-    Without ``backend``, it connects to Acquirium in one of three modes:
+    Without ``backend``, the arguments pick the store:
 
-    - ``Orchestrator()``: a local managed Acquirium with DuckDB in
-      ``data_dir`` (``.flexorch`` by default);
+    - ``Orchestrator()``: a folder on disk, ``.flexorch/files``
+      (:class:`~flexorchestrator.backend.FileBackend`);
+    - ``Orchestrator(postgres="postgresql://flexorch@host/flexorch")``: a
+      Postgres server (:class:`~flexorchestrator.backend.postgres.PostgresBackend`),
+      shared by every process that connects to it;
+    - ``Orchestrator(data_dir=...)``: a local managed Acquirium with DuckDB;
     - ``Orchestrator(db="postgresql://host/db", data_dir=...)``: a managed
-      Acquirium on Postgres, with the login from ``FLEXORCH_DB_PASSWORD_FILE``,
-      ``FLEXORCH_DB_USER`` / ``FLEXORCH_DB_PASSWORD`` or libpq's ``PG*`` /
-      ``~/.pgpass``, never from script code;
-    - ``Orchestrator(acquirium_url="http://acquirium:8000")``: a running one.
+      Acquirium on Postgres;
+    - ``Orchestrator(acquirium_url="http://acquirium:8000")``: a running
+      Acquirium.
+
+    A Postgres login comes from ``FLEXORCH_DB_PASSWORD_FILE``,
+    ``FLEXORCH_DB_USER`` / ``FLEXORCH_DB_PASSWORD`` or libpq's ``PG*`` /
+    ``~/.pgpass``, never from script code. ``FLEXORCH_POSTGRES_URL`` or
+    ``FLEXORCH_ACQUIRIUM_URL`` (from ``environ``) selects that store for the
+    whole process, so a container or host application points the library at
+    its store without code.
 
     Args:
         backend: The store, e.g. :class:`~flexorchestrator.backend.FileBackend`
-            (a folder on disk, no Acquirium),
+            (a folder on disk),
             :class:`~flexorchestrator.backend.MemoryBackend` or
             :class:`~flexorchestrator.backend.AcquiriumBackend`. Leave it out
-            to connect to Acquirium with the arguments below.
+            to pick one with the arguments below.
         study: A study to select; it must exist.
-        data_dir: The managed Acquirium's directory (modes 1 and 2).
-        db: A Postgres URL without a password (mode 2).
-        acquirium_url: A running Acquirium (mode 3). ``FLEXORCH_ACQUIRIUM_URL``
-            (from ``environ``) selects it for the whole process, which is how a
-            container or a host application points the library at its
-            Acquirium; while it's set, passing another store raises (see
-            :func:`~flexorchestrator.connection.connect`).
+        postgres: A Postgres URL without a password: the Postgres backend.
+            ``FLEXORCH_POSTGRES_URL`` sets it too.
+        data_dir: The managed Acquirium's directory.
+        db: A Postgres URL without a password, for a managed Acquirium on it.
+        acquirium_url: A running Acquirium. ``FLEXORCH_ACQUIRIUM_URL`` sets it
+            for the whole process; while it's set, passing another store
+            raises (see :func:`~flexorchestrator.connection.connect`).
         db_credentials: An explicit Postgres login, for developers and tests.
         hooks: Hooks that replace the flex-pse defaults, slot by slot.
         registry: Where registered hook names resolve.
@@ -355,7 +369,8 @@ class Orchestrator:
             with the backend's ``resolve_unit``.
         strict_units: With the default mapper, raise on a unit with no QUDT
             key instead of storing it without one.
-        frame: What reads return by default, ``"polars"`` or ``"pandas"``.
+        frame: What reads return by default: ``"signal"`` (a flex-signal
+            SignalFrame, the default), ``"polars"`` or ``"pandas"``.
         allow_delete: Whether :meth:`delete`, :meth:`delete_study` and
             ``replace=True`` may delete anything. A deployment that must
             never lose a stored item turns this off.
@@ -395,6 +410,7 @@ class Orchestrator:
         backend: StorageBackend | None = None,
         *,
         study: str | None = None,
+        postgres: str | None = None,
         data_dir: str | os.PathLike[str] | None = None,
         db: str | None = None,
         acquirium_url: str | None = None,
@@ -403,7 +419,7 @@ class Orchestrator:
         registry: HookRegistry | None = None,
         unit_mapper: UnitMapper | None = None,
         strict_units: bool = False,
-        frame: frames.FrameKind = "polars",
+        frame: frames.FrameKind = "signal",
         allow_delete: bool = True,
         plugins: Sequence[Plugin | str] | None = None,
         environ: Mapping[str, str] | None = None,
@@ -414,19 +430,16 @@ class Orchestrator:
         self.user: str | None = None
         self._handle = False
         self._root = self  # the orchestrator a study handle came from
+        self._owned: Any = None  # a backend this orchestrator opened and closes
+        stores = (postgres, data_dir, db, acquirium_url, db_credentials)
         if backend is None:
-            self.connection = connect(
-                data_dir=data_dir,
-                db=db,
-                acquirium_url=acquirium_url,
-                db_credentials=db_credentials,
-                environ=environ,
+            backend = self._open_store(
+                postgres, data_dir, db, acquirium_url, db_credentials, environ
             )
-            backend = self.connection.backend()
-        elif any(a is not None for a in (data_dir, db, acquirium_url, db_credentials)):
+        elif any(a is not None for a in stores):
             raise ValueError(
-                "Pass either a backend or connection arguments (data_dir, db, "
-                "acquirium_url, db_credentials), not both."
+                "Pass either a backend or connection arguments (postgres, "
+                "data_dir, db, acquirium_url, db_credentials), not both."
             )
         self.backend = backend
         self.hooks = self.build_hooks().merged(hooks) if hooks else self.build_hooks()
@@ -483,6 +496,53 @@ class Orchestrator:
                     plugin.on_shutdown(self)
         if self.connection is not None:
             self.connection.close()
+        if self._owned is not None:
+            self._owned.close()
+            self._owned = None
+
+    def _open_store(
+        self,
+        postgres: str | None,
+        data_dir: Any,
+        db: str | None,
+        acquirium_url: str | None,
+        credentials: DBCredentials | None,
+        environ: Mapping[str, str] | None,
+    ) -> StorageBackend:
+        """Open the store the arguments (or the environment) pick; see the class."""
+        env = os.environ if environ is None else environ
+        postgres = postgres or env.get("FLEXORCH_POSTGRES_URL") or None
+        acquirium = (data_dir, db, acquirium_url, env.get("FLEXORCH_ACQUIRIUM_URL"))
+        if postgres is not None:
+            if any(a is not None and a != "" for a in acquirium):
+                raise ValueError(
+                    "postgres= (or FLEXORCH_POSTGRES_URL) picks the Postgres "
+                    "backend; don't combine it with Acquirium's data_dir, db or "
+                    "acquirium_url (or FLEXORCH_ACQUIRIUM_URL)."
+                )
+            from flexorchestrator.backend.postgres import PostgresBackend
+
+            self._owned = PostgresBackend(
+                postgres, credentials=credentials, environ=environ
+            )
+            return self._owned
+        if all(not a for a in acquirium):
+            if credentials is not None:
+                raise ValueError(
+                    "db_credentials need a Postgres store: postgres= or db=."
+                )
+            from flexorchestrator.backend.files import FileBackend
+
+            # Absolute, so a later chdir doesn't move the store.
+            return FileBackend(os.path.abspath(DEFAULT_FILES))
+        self.connection = connect(
+            data_dir=data_dir,
+            db=db,
+            acquirium_url=acquirium_url,
+            db_credentials=credentials,
+            environ=environ,
+        )
+        return self.connection.backend()
 
     def __enter__(self) -> "Orchestrator":
         """Return the orchestrator; :meth:`close` runs on exit."""
@@ -607,7 +667,7 @@ class Orchestrator:
         """
         return self.registry.register(name, **hooks)
 
-    def delete_study(self, name: str) -> None:
+    def delete_study(self, name: str) -> bool:
         """Delete a study and everything stored in it, for good.
 
         Deletes the study and its ledgers (results, datasets, specs and fits)
@@ -615,14 +675,22 @@ class Orchestrator:
         selected study, none is selected afterwards, here and on the
         orchestrator a study handle came from; other handles to it then fail.
 
+        A study that doesn't exist is nothing to delete: a warning says so,
+        and nothing changes.
+
+        Returns:
+            Whether the study existed and was deleted.
+
         Raises:
             StorageError: If deletion is turned off, or a run in the study is
                 still running (then nothing is deleted).
-            StudyNotFoundError: If the study doesn't exist.
         """
         self._check_delete("delete a study")
         if not self.backend.has_study(name):
-            raise StudyNotFoundError(f"There is no study {name!r}.")
+            warnings.warn(
+                f"There is no study {name!r}; nothing was deleted.", stacklevel=2
+            )
+            return False
         with self._lock(name):
             ledgers = [self._ledger(name, ledger) for ledger in _ledger_names()]
             present = [ledger for ledger in ledgers if self.backend.has_study(ledger)]
@@ -641,24 +709,36 @@ class Orchestrator:
         for orch in {id(self): self, id(self._root): self._root}.values():
             if orch._study == name:
                 orch._study = None
+        return True
 
     def delete(self, kind: str, tag: str) -> int:
         """Delete a stored item, for good: every run with this kind and tag.
 
+        A dataset can't be deleted: its columns are declared in the study, with
+        their units, and the declarations outlive its runs (Acquirium can't
+        remove one). Delete the whole study with :meth:`delete_study`.
+
         Args:
-            kind: ``"result"``, ``"data"``, ``"model_spec"``,
-                ``"surrogate_spec"`` or ``"fit"``.
-            tag: The item's tag (a result, spec or fit tag, or a dataset name).
+            kind: ``"result"``, ``"model_spec"``, ``"surrogate_spec"`` or
+                ``"fit"``.
+            tag: The item's tag.
 
         Returns:
             How many runs were deleted (failed attempts included).
 
         Raises:
-            StorageError: If deletion is turned off, or the item's run is
-                still running.
+            StorageError: If ``kind`` is ``"data"``, deletion is turned off, or
+                the item's run is still running.
             TagNotFoundError: If nothing has this kind and tag.
             ValueError: If ``kind`` isn't one of the kinds above.
         """
+        if kind == DATA_KIND:
+            raise StorageError(
+                f"Can't delete dataset {tag!r}: a dataset's columns stay declared "
+                "in the study, with their units, after its runs are gone. Delete "
+                f"the whole study with delete_study({self.study!r}), or store the "
+                "new data under another name."
+            )
         self._check_delete(f"delete {kind} {tag!r}")
         ledger = self._ledger(self.study, _ledger_of(kind))
         with self._lock(self.study):
@@ -876,7 +956,7 @@ class Orchestrator:
         Example:
             >>> model = orch.build("base")  # doctest: +SKIP
             >>> orch.apply_model_inputs(model, {  # doctest: +SKIP
-            ...     "streams": [{"source_id": "historian", "ref_name": "FT_101"}],
+            ...     "source": "historian", "streams": ["FT_101"],
             ...     "rename": {"*": "plant.ro.permeate"},
             ... })
         """
@@ -1132,16 +1212,21 @@ class Orchestrator:
 
         Each column becomes a timeseries with its unit, so it can be queried,
         converted and used to fit surrogates. Timestamps are stored in
-        UTC; naive ones are taken as UTC.
+        UTC; naive ones in a DataFrame are taken as UTC. A
+        :class:`~flexsignal.SignalFrame` keeps its quality flags, each
+        stream's metadata (units, what its stamps mark, ...) and its history:
+        :meth:`get_data` gives them back.
 
         Args:
             name: The dataset's name, unique among the study's datasets.
-            df: A polars or pandas DataFrame of numeric columns.
+            df: A flex-signal SignalFrame, or a polars or pandas DataFrame of
+                numeric columns.
             units: ``{column: unit}``, as QUDT keys (``"M3-PER-DAY"``) or as
-                written (``"m3/day"``, ``"gal/min"``). Columns left out have no
-                unit.
-            time_column: The datetime column. For pandas the default is the
-                index; for polars, the only datetime column.
+                written (``"m3/day"``, ``"gal/min"``). They replace a
+                SignalFrame's own units. Columns left out keep a SignalFrame's
+                units, or have none.
+            time_column: A DataFrame's datetime column. For pandas the default
+                is the index; for polars, the only datetime column.
             replace: Replace a stored dataset of this name: the new one is
                 written first, then the old one is deleted.
 
@@ -1152,92 +1237,411 @@ class Orchestrator:
             TagExistsError: If the dataset exists and ``replace`` is false.
             SpecError: If ``name`` isn't a valid tag.
             StorageError: If the table can't be stored (no datetimes, repeated
-                timestamps, a non-numeric column, an empty table).
+                timestamps, a non-numeric column, an empty table, a column
+                named ``*__flags``).
 
         Example:
             >>> units = {"biogas_volume": "m3/day"}
             >>> orch.store_data("biogas_data", df, units=units)  # doctest: +SKIP
+            >>> orch.store_data("biogas_clean", run.signal)  # doctest: +SKIP
         """
 
         def write() -> StoredData:
-            timestamps, columns = frames.to_columns(df, time_column)
             return datasets.store(
                 self.backend,
                 self._ledger(self.study, LEDGERS[DATA_KIND]),
                 name,
-                timestamps,
-                columns,
-                dict(units or {}),
+                signals.as_signal(df, units, time_column),
                 self.unit_mapper,
                 self._metadata(name, DATA_KIND),
             )
 
         return self._guarded(DATA_KIND, name, replace, write)
 
+    def append_data(
+        self,
+        name: str,
+        df: Any,
+        units: dict[str, str | None] | None = None,
+        *,
+        time_column: str | None = None,
+        overlap: Literal["keep", "replace", "error"] = "keep",
+    ) -> StoredData:
+        """Add rows to the stored dataset ``name``: new readings, a backfill.
+
+        The new rows join the dataset in time order; ``get_data`` then reads
+        them with the rest. Overlap is a row at a timestamp the dataset already
+        has:
+
+        - ``"keep"`` (the default): the stored row stays and the new one is
+          left out, so appending the same file twice, or a logging drive again
+          after it grew, adds only what's new;
+        - ``"replace"``: the new row's values and flags win, for the columns
+          the new data has; to correct or re-clean a window;
+        - ``"error"``: raise and write nothing.
+
+        Args:
+            name: The dataset.
+            df: A SignalFrame or DataFrame with some or all of its columns, in
+                the same units. A column left out is a gap at the new rows.
+            units: ``{column: unit}``, which must be the stored units.
+            time_column: A DataFrame's datetime column (as for
+                :meth:`store_data`).
+            overlap: ``"keep"``, ``"replace"`` or ``"error"``.
+
+        Returns:
+            The dataset after the append, with its row count and how many
+            rows were appended, replaced and skipped.
+
+        Raises:
+            TagNotFoundError: If there's no dataset ``name``.
+            StorageError: If the data has a column the dataset doesn't, another
+                unit, or (``"error"``) a stored timestamp; or the backend can't
+                extend a dataset (Acquirium: store it again with
+                ``replace=True``).
+
+        Example:
+            >>> orch.append_data("plant_log", today)  # doctest: +SKIP
+            >>> orch.append_data("plant_log", fix, overlap="replace")  # doctest: +SKIP
+        """
+        signal = signals.as_signal(df, units, time_column)
+        with self._lock(self.study):
+            run = self._latest(name, DATA_KIND)
+            return datasets.append(
+                self.backend,
+                self._ledger(self.study, LEDGERS[DATA_KIND]),
+                run.run_id,
+                name,
+                signal,
+                overlap=overlap,
+            )
+
     def get_data(
         self,
-        name: str | None = None,
+        name: Any = None,
         columns: list[str] | None = None,
         start: Any = None,
         end: Any = None,
         *,
         column: str | None = None,
+        study: str | None = None,
+        source: str | None = None,
+        streams: list[Any] | None = None,
+        ref_uris: list[str] | None = None,
+        resolve: str | None = None,
+        sparql: str | None = None,
+        result: str | None = None,
+        keys: list[str] | None = None,
+        units: str | dict[str, str] | None = None,
+        rename: dict[str, str] | None = None,
+        timestamp: Any = None,
         frame: frames.FrameKind | None = None,
     ) -> Any:
-        """Read a dataset, or one column found across the study's datasets.
+        """Read stored data: a dataset, a result's values, or general-store streams.
+
+        Name what to read in one of these ways, the same ways a fit or a model
+        input selects data (:class:`~flexorchestrator.fitting.Selector`):
+
+        - ``get_data("meter")``: a dataset of this study, or of ``study=``;
+        - ``get_data(column="flow")``: the dataset of this study with that column;
+        - ``get_data(source="historian", streams=["FT_101", "FT_102"])``: streams
+          of the general store by name (or ``streams=`` as
+          ``{source_id, stream_name}`` pairs, from several sources);
+        - ``get_data(ref_uris=[...])``, ``get_data(resolve="Feed flow")`` or
+          ``get_data(sparql="SELECT ?ref ...")``: streams by reference URI, by
+          label, or by a read-only SPARQL query (Acquirium only);
+        - ``get_data(result="base_case", keys=["power"])``: a stored result's
+          timeseries;
+        - ``get_data(selector)``: a ``Selector``, or a mapping of its fields.
 
         Args:
-            name: The dataset.
-            columns: Only these columns, in this order.
-            start: Only rows at or after this datetime (naive means UTC).
-            end: Only rows at or before this datetime.
-            column: Instead of ``name``: a column name, looked up across the
-                study's datasets.
-            frame: ``"polars"`` or ``"pandas"``; the orchestrator's default if
-                omitted.
+            name: The dataset, or a ``Selector``.
+            columns: A dataset's columns to read, in this order.
+            start: Only samples at or after this datetime (naive means UTC).
+            end: Only samples at or before this datetime.
+            column: Instead of ``name``: a column, looked up across the study's
+                datasets.
+            study: The study a dataset is in; this one by default.
+            source: The datasource of the ``streams`` named.
+            streams: Stream names of ``source``, or ``{source_id, stream_name}``
+                pairs.
+            ref_uris: Streams by reference URI.
+            resolve: The one stream whose label matches this text.
+            sparql: A read-only SPARQL ``SELECT`` whose first column is stream
+                references.
+            result: A stored result's tag (with ``keys``).
+            keys: The result's timeseries keys.
+            units: Units to convert to: one for every column, or
+                ``{column: unit}`` (after ``rename``).
+            rename: ``{column: new name}``, or ``{"*": name}`` for one column.
+            timestamp: Mark every stream's stamps as the ``"start"`` or the
+                ``"end"`` of their period. By default a dataset keeps the marks
+                it was stored with and a result's are ``"start"``.
+            frame: ``"signal"``, ``"polars"`` or ``"pandas"``; the
+                orchestrator's default (``"signal"``) if omitted.
 
         Returns:
-            A polars DataFrame with a ``time`` column first, or a pandas
-            DataFrame with a UTC ``DatetimeIndex``.
+            A flex-signal SignalFrame. A dataset comes with the quality flags, stream
+            metadata and history it was stored with; streams and results with
+            ``MISSING`` flags at their gaps. Each stream carries its unit, where
+            it came from (``source``) and, for a general-store stream, its label
+            (``description``). Or its values as a polars DataFrame with a
+            ``time`` column first, or a pandas DataFrame with a UTC
+            ``DatetimeIndex``.
 
         Raises:
-            TagNotFoundError: If the dataset, or a dataset with ``column``,
-                doesn't exist.
+            TagNotFoundError: If the dataset or result, or a dataset with
+                ``column``, doesn't exist.
             AmbiguousColumnError: If ``column`` is in several datasets.
-        """
-        if (name is None) == (column is None):
-            raise TypeError("Give the dataset name, or column= to look one up.")
-        if column is not None:
-            name, columns = self._dataset_with(column), [column]
-        return self._read_data(self.study, name, columns, start, end, frame)
+            StorageError: If no stream matches, or a column, key or unit doesn't
+                fit the data.
+            ValueError: If the arguments don't name exactly one thing to read.
 
-    def _read_data(
+        Example:
+            >>> orch.get_data(source="site_meter", streams=["flow"])  # doctest: +SKIP
+            >>> orch.get_data("meter_clean", frame="pandas")  # doctest: +SKIP
+        """
+        from flexorchestrator.fitting.models import KINDS, Selector
+
+        if isinstance(name, Selector | Mapping):
+            given = {
+                "columns": columns,
+                "start": start,
+                "end": end,
+                "column": column,
+                "study": study,
+                "source": source,
+                "streams": streams,
+                "ref_uris": ref_uris,
+                "resolve": resolve,
+                "sparql": sparql,
+                "result": result,
+                "keys": keys,
+                "units": units,
+                "rename": rename,
+                "timestamp": timestamp,
+            }
+            extra = sorted(k for k, v in given.items() if v is not None)
+            if extra:
+                raise TypeError(f"Give a selector, or {extra}, not both.")
+            selector = (
+                name if isinstance(name, Selector) else Selector.model_validate(name)
+            )
+        else:
+            if column is not None:
+                if name is not None:
+                    raise TypeError("Give the dataset name, or column= to look one up.")
+                name, columns = self._dataset_with(column, study), [column]
+            fields = {
+                "dataset": name,
+                "columns": columns,
+                "study": study,
+                "source": source,
+                "streams": streams,
+                "ref_uris": ref_uris,
+                "resolve": resolve,
+                "sparql": sparql,
+                "result": result,
+                "keys": keys,
+                "start": start,
+                "end": end,
+                "units": units,
+                "rename": rename,
+                "timestamp": timestamp,
+            }
+            given = {k: v for k, v in fields.items() if v is not None}
+            if not set(given) & set(KINDS):
+                raise TypeError(
+                    "Name what to read: the dataset name, column=, streams=, "
+                    "ref_uris=, resolve=, sparql= or result=."
+                )
+            selector = Selector(**given)
+        found = access.read(self, selector, restamp=timestamp is not None)
+        return signals.to_frame(found.signal, frame or self.frame)
+
+    def store_streams(
         self,
-        study: str,
-        name: str,
-        columns: list[str] | None,
-        start: Any,
-        end: Any,
-        frame: frames.FrameKind | None,
-    ) -> Any:
-        """Read a dataset of any study of this store (see :meth:`get_data`)."""
-        ledger = self._ledger(study, LEDGERS[DATA_KIND])
-        run = self._latest(name, DATA_KIND, study)
-        timestamps, values = datasets.read(
-            self.backend, ledger, run.run_id, name, columns
+        source: str,
+        data: Any,
+        units: dict[str, str | None] | None = None,
+        *,
+        labels: dict[str, str] | None = None,
+        property_uris: dict[str, str] | None = None,
+        time_column: str | None = None,
+        replace: bool = False,
+        overlap: Literal["keep", "replace", "error"] = "keep",
+    ) -> access.StoredStreams:
+        """Write raw data to the general store: a stream of ``source`` per column.
+
+        The general store holds data shared by every study, as a plant
+        historian's streams are: Acquirium's general store, or the memory and
+        files backends' own. Each column becomes the stream named after it in
+        ``source``, with its samples and its unit, and :meth:`get_data` reads
+        it back (``get_data(source=source, streams=[column])``). A stream keeps
+        values and a unit only; store cleaned data, with its flags and history,
+        as a dataset (:meth:`store_data`).
+
+        Every unit is stored twice: as given (``source_unit``) and as its QUDT
+        key (``unit``) when one is found. A unit QUDT doesn't have, but pint
+        does, reads back as given.
+
+        Args:
+            source: The datasource the streams belong to, e.g. ``"site_meter"``.
+            data: A flex-signal SignalFrame, or a polars or pandas DataFrame of
+                numeric columns. A missing value is no sample.
+            units: ``{column: unit}``, as written (``"m^3/hr"``) or as QUDT keys.
+                They replace a SignalFrame's own units.
+            labels: ``{column: label}``, the name people find a stream by
+                (``"Feed flow"``); a new stream is labelled with its column's
+                name. Registering a stream again keeps its label unless one is
+                given.
+            property_uris: ``{column: URI or CURIE}`` of the plant property a
+                stream measures (Acquirium). Without one, Acquirium gives the
+                stream a point of its own, which a later call can connect.
+            time_column: A DataFrame's datetime column.
+            replace: Keep exactly these samples in each stream, removing the
+                rest. Otherwise samples are added.
+            overlap: At a stamp a stream already has: ``"keep"`` the stored
+                sample (the default: sending the same data again, as a live
+                driver does after a reconnect, adds nothing), ``"replace"``
+                it, or raise (``"error"``) and write nothing.
+
+        Returns:
+            What was written, with each stream's reference URI, and how many
+            samples were left out as already stored.
+
+        Raises:
+            StorageError: If the table can't be stored, a unit doesn't fit a
+                stream registered before, ``labels`` or ``property_uris`` name
+                a column the table doesn't have, or ``overlap="error"`` and a
+                stamp is stored. ``replace`` on an orchestrator with
+                ``allow_delete=False``.
+
+        Example:
+            >>> orch.store_streams(  # doctest: +SKIP
+            ...     "site_meter", raw_df, units={"flow": "m^3/hr"},
+            ...     labels={"flow": "Feed flow"}, time_column="ts",
+            ... )
+        """
+        if replace:
+            self._check_delete("replace streams' samples")
+        return access.store_streams(
+            self.backend,
+            self.unit_mapper,
+            source,
+            data,
+            units=units,
+            labels=labels,
+            property_uris=property_uris,
+            time_column=time_column,
+            replace=replace,
+            overlap=overlap,
         )
-        lo = None if start is None else to_utc(start)
-        hi = None if end is None else to_utc(end)
-        keep = [
-            i
-            for i, when in enumerate(timestamps)
-            if (lo is None or when >= lo) and (hi is None or when <= hi)
+
+    def stream_end(self, source: str, stream: str) -> datetime | None:
+        """Return the time of the newest sample of ``source``'s ``stream``.
+
+        ``None`` if it has none. A driver feeding live data asks this when it
+        starts, to send only what came after.
+
+        Example:
+            >>> since = orch.stream_end("site_meter", "flow")  # doctest: +SKIP
+        """
+        return self.backend.stream_end(self.backend.stream_ref(source, stream))
+
+    def drop_stream_data(
+        self, source: str, before: Any, streams: list[str] | None = None
+    ) -> dict[str, int]:
+        """Delete samples older than ``before`` from ``source``'s streams.
+
+        For raw data past its use; the streams stay registered.
+
+        Args:
+            source: The datasource.
+            before: A datetime; samples strictly before it are deleted.
+            streams: Only these streams; every stream of ``source`` by default.
+
+        Returns:
+            ``{stream_name: samples deleted}``.
+
+        Raises:
+            StorageError: On an orchestrator with ``allow_delete=False``, or a
+                backend that can't (Acquirium).
+        """
+        self._check_delete("drop stream samples")
+        names = streams or [
+            self.backend.stream_info([ref])[ref]["stream_name"]
+            for ref in self.backend.stream_refs(source)
         ]
-        return frames.from_columns(
-            [timestamps[i] for i in keep],
-            {c: [v[i] for i in keep] for c, v in values.items()},
-            frame or self.frame,
-        )
+        return {
+            name: self.backend.drop_stream_rows(
+                self.backend.stream_ref(source, name), to_utc(before)
+            )
+            for name in names
+        }
+
+    def streams(self, source: str) -> list[dict[str, Any]]:
+        """Return every stream of ``source`` in the general store, by name.
+
+        Returns:
+            ``[{"ref", "source_id", "stream_name", "label", "property_uri",
+            "unit", "source_unit"}]``; ``unit`` is a QUDT key.
+        """
+        refs = self.backend.stream_refs(source)
+        info = self.backend.stream_info(refs)
+        return [{"ref": ref, **info[ref]} for ref in refs]
+
+    def find_streams(self, text: str) -> list[dict[str, Any]]:
+        """Find general-store streams by label.
+
+        A label equal to ``text`` (ignoring case) wins; failing that, every
+        label with all of its words. On Acquirium, ``text`` with no label
+        match is resolved to a plant property, whose streams are returned.
+
+        Returns:
+            The same records as :meth:`streams`, sorted by label.
+        """
+        found = self.backend.find_streams(text)
+        info = self.backend.stream_info([f["ref"] for f in found])
+        return [{"ref": f["ref"], **info[f["ref"]]} for f in found]
+
+    def datasets(self, study: str | None = None) -> list[dict[str, Any]]:
+        """Return the datasets stored in a study (this one by default), by name.
+
+        Returns:
+            ``[{"name", "columns", "units", "source_units", "rows", "start",
+            "end", "flags", "run_id"}]``: ``units`` are QUDT keys,
+            ``source_units`` as written, and ``flags`` the columns stored with
+            quality flags.
+        """
+        study = study or self.study
+        ledger = self._ledger(study, LEDGERS[DATA_KIND])
+        latest = {
+            run.metadata["flexorch_tag"]: run
+            for run in self.backend.runs(
+                ledger, status="succeeded", metadata={"flexorch_kind": DATA_KIND}
+            )
+        }
+        found = []
+        for name, run in sorted(latest.items()):
+            [manifest] = self.backend.records(
+                ledger, run.run_id, labels=[datasets.MANIFEST]
+            )
+            info = manifest.value
+            found.append(
+                {
+                    "name": name,
+                    "columns": list(info["columns"]),
+                    "units": dict(info.get("units", {})),
+                    "source_units": dict(info.get("source_units", {})),
+                    "rows": info.get("rows"),
+                    "start": info.get("start"),
+                    "end": info.get("end"),
+                    "flags": list(info.get("flags", [])),
+                    "run_id": run.run_id,
+                }
+            )
+        return found
 
     # Model results
 
@@ -2061,20 +2465,21 @@ class Orchestrator:
             metadata.update(link.metadata())
         run_id = self.backend.start_run(self._runs, metadata)
         try:
+            # One call: Acquirium records them in as few requests as it can.
+            values: dict[str, Any] = {}
             if link is not None:
-                self.backend.record(run_id, MODEL_SPEC_REF, link.ref())
-                self.backend.record(run_id, OVERRIDES, link.overrides)
+                values[MODEL_SPEC_REF] = link.ref()
+                values[OVERRIDES] = link.overrides
                 if link.model_inputs:
-                    self.backend.record(run_id, MODEL_INPUTS, link.model_inputs)
+                    values[MODEL_INPUTS] = link.model_inputs
             if manifest is not None:
-                self.backend.record(run_id, MODEL_MANIFEST, manifest)
+                values[MODEL_MANIFEST] = manifest
             if table is not None:
-                self.backend.record(run_id, MODEL_VALUES, table)
-            results.record(self.backend, run_id, writes)
+                values[MODEL_VALUES] = table
+            values.update(results.values(writes))
             if outcome is not None:
-                self.backend.record(
-                    run_id, SOLVE_OUTCOME, outcome.model_dump(mode="json")
-                )
+                values[SOLVE_OUTCOME] = outcome.model_dump(mode="json")
+            self.backend.record_many(run_id, values)
         except BaseException as exc:
             self.backend.fail_run(run_id, exc)
             raise
@@ -2227,8 +2632,9 @@ class Orchestrator:
             raise TagNotFoundError(f"Study {study!r} has no stored {kind} {tag!r}.")
         return found[-1]
 
-    def _dataset_with(self, column: str) -> str:
-        ledger = self._ledger(self.study, LEDGERS[DATA_KIND])
+    def _dataset_with(self, column: str, study: str | None = None) -> str:
+        study = study or self.study
+        ledger = self._ledger(study, LEDGERS[DATA_KIND])
         stored = {
             run.metadata["flexorch_tag"]
             for run in self.backend.runs(
@@ -2245,7 +2651,7 @@ class Orchestrator:
         )
         if not found:
             raise TagNotFoundError(
-                f"No dataset in study {self.study!r} has a column {column!r}."
+                f"No dataset in study {study!r} has a column {column!r}."
             )
         if len(found) > 1:
             raise AmbiguousColumnError(

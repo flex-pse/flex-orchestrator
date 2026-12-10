@@ -90,16 +90,21 @@ class DatasetColumn(BaseModel):
     """One column of a dataset file.
 
     Attributes:
-        unit: The unit as the user wrote it.
-        qudt_unit: Its QUDT key, if one was found.
+        unit: Its QUDT key, if one was found.
+        source_unit: The unit as the user wrote it.
         values: One per ``time_index`` entry; ``null`` where missing.
+        flags: flex-signal's quality-flag bits, one per ``time_index``
+            entry, for a column with any flag set; ``None`` for one with no
+            gaps and no flags. The column's stream metadata and the dataset's
+            history are in the file's ``manifest["signal"]``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     unit: str | None = None
-    qudt_unit: str | None = None
+    source_unit: str | None = None
     values: list[float | None]
+    flags: list[int] | None = None
 
 
 class DatasetFile(_File):

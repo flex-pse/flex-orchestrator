@@ -1,7 +1,8 @@
 """An in-memory backend for unit tests.
 
 It follows the :class:`~flexorchestrator.backend.base.StorageBackend`
-contract the way Acquirium does, so the contract tests pass on both.
+contract the way Acquirium does, so the contract tests pass on both, and has a
+general store (:class:`~flexorchestrator.backend.streams.LocalStreams`).
 """
 
 import copy
@@ -18,14 +19,22 @@ import polars as pl
 
 from flexorchestrator.backend.base import (
     FileValue,
+    Overlap,
     Record,
     Role,
+    Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    series_from_records,
+    series_to_rows,
     to_utc,
 )
+from flexorchestrator.backend.streams import LocalStreams
 from flexorchestrator.errors import StorageError
 
 
@@ -78,6 +87,7 @@ class MemoryBackend:
         """Create an empty store."""
         self._variables: dict[str, dict[str, Variable]] = {}
         self._runs: dict[str, _Run] = {}
+        self._general = LocalStreams()
         self._lock = threading.RLock()
 
     def define_study(self, name: str) -> None:
@@ -147,23 +157,67 @@ class MemoryBackend:
         variable = self.variable(entry.study, label)
         if variable is None:
             raise StorageError(f"Variable {label!r} isn't declared.")
-        if variable.kind == "timeseries":
+        entry.records[label] = self._value(label, variable.kind, value)
+
+    def _value(self, label: str, kind: VariableKind, value: Any) -> Record:
+        """Check a value against its kind and return it as a Record."""
+        if kind == "timeseries" and is_series(value):
+            rows = series_to_rows(checked_series(label, value))
+            return Record(label, "timeseries", rows=rows)
+        if kind == "timeseries":
             rows = sorted(((to_utc(when), v) for when, v in value), key=lambda r: r[0])
             if any(v is None for _, v in rows):
                 raise StorageError(f"Timeseries {label!r} has a row without a value.")
             self._check_json([v for _, v in rows])
-            entry.records[label] = Record(label, "timeseries", rows=rows)
-        elif variable.kind == "table":
+            return Record(label, "timeseries", rows=rows)
+        if kind == "table":
             if not isinstance(value, pl.DataFrame):
                 raise StorageError(f"Table {label!r} records a polars DataFrame.")
-            entry.records[label] = Record(label, "table", value.clone())
-        elif variable.kind == "file":
+            return Record(label, "table", value.clone())
+        if kind == "file":
             if not isinstance(value, FileValue):
                 raise StorageError(f"File {label!r} records a FileValue.")
-            entry.records[label] = Record(label, "file", value)
-        else:
-            self._check_json(value)
-            entry.records[label] = Record(label, variable.kind, copy.deepcopy(value))
+            return Record(label, "file", value)
+        self._check_json(value)
+        return Record(label, kind, copy.deepcopy(value))
+
+    def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
+        """Record several values in a running run, in order (see :meth:`record`)."""
+        entry = self._running(run_id)
+        for label in values:
+            if self.variable(entry.study, label) is None:
+                raise StorageError(f"Variable {label!r} isn't declared.")
+        for label, value in values.items():
+            self.record(run_id, label, value)
+
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Add to a run that succeeded (see ``StorageBackend.extend_run``)."""
+        entry = self._runs.get(run_id)
+        if entry is None or entry.run.status != "succeeded":
+            raise StorageError(f"Run {run_id!r} didn't succeed; it can't be extended.")
+        drop = drop or {}
+        found: dict[str, Record] = {}
+        for label in dict.fromkeys([*values, *drop]):
+            variable = self.variable(entry.study, label)
+            if variable is None:
+                raise StorageError(f"Variable {label!r} isn't declared.")
+            if variable.kind != "timeseries":
+                if label in values:
+                    found[label] = self._value(label, variable.kind, values[label])
+                continue
+            before = entry.records.get(label)
+            gone = {to_utc(when) for when in drop.get(label, ())}
+            merged = {t: v for t, v in (before.rows if before else []) if t not in gone}
+            added = self._value(label, "timeseries", values.get(label, []))
+            merged.update(added.rows)
+            found[label] = Record(label, "timeseries", rows=sorted(merged.items()))
+        entry.records.update(found)
 
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
@@ -224,6 +278,65 @@ class MemoryBackend:
         return [
             r for r in entry.records.values() if labels is None or r.label in labels
         ]
+
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``)."""
+        return series_from_records(self, study, run_id, labels)
+
+    # The general store (see :mod:`flexorchestrator.backend.streams`).
+
+    def stream_ref(self, source_id: str, stream_name: str) -> str:
+        """Return the reference URI of ``source_id``'s stream ``stream_name``."""
+        return self._general.stream_ref(source_id, stream_name)
+
+    def register_streams(
+        self, source_id: str, streams: Sequence[Mapping[str, Any]]
+    ) -> dict[str, str]:
+        """Declare streams of ``source_id``; return ``{stream_name: ref}``."""
+        return self._general.register_streams(source_id, streams)
+
+    def write_stream_rows(
+        self,
+        source_id: str,
+        rows: Mapping[str, Sequence[Row]],
+        *,
+        replace: bool = False,
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Write samples to registered streams; return ``{stream_name: written}``."""
+        return self._general.write_stream_rows(
+            source_id, rows, replace=replace, overlap=overlap
+        )
+
+    def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
+        """Return a stream's samples between ``start`` and ``end``, oldest first."""
+        return self._general.stream_rows(ref, start, end)
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None``."""
+        return self._general.stream_end(ref)
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Delete a stream's samples older than ``before``; return how many."""
+        return self._general.drop_stream_rows(ref, before)
+
+    def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Return each stream's source, name, label, property and units."""
+        return self._general.stream_info(refs)
+
+    def stream_refs(self, source_id: str) -> list[str]:
+        """Return the reference URIs of every stream of ``source_id``."""
+        return self._general.stream_refs(source_id)
+
+    def find_streams(self, text: str) -> list[dict[str, Any]]:
+        """Return the streams whose label matches ``text``."""
+        return self._general.find_streams(text)
+
+    def sparql_select(self, query: str) -> dict[str, Any]:
+        """Refuse: there is no plant graph (use the Acquirium backend)."""
+        return self._general.sparql_select(query)
 
     def _study(self, name: str) -> dict[str, Variable]:
         try:

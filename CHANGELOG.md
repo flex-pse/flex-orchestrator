@@ -3,6 +3,72 @@
 ## Unreleased
 
 ### Added
+- A Postgres backend of our own, `PostgresBackend` (the `postgres` extra, on
+  psycopg): `Orchestrator(postgres="postgresql://flexorch@host/flexorch")`,
+  `--postgres URL` on the command line, or `FLEXORCH_POSTGRES_URL` for the
+  whole process. It keeps studies, datasets and the general store in plain
+  tables, one schema per store (`schema=`, `flexorch` by default). On
+  TimescaleDB the general store's samples are a hypertable, and
+  `compress_after=` turns on native compression (Timescale License, so it's
+  off by default). Plain PostgreSQL works too. The login comes from
+  `FLEXORCH_DB_*` or libpq, never from code; a URL with a password is
+  refused.
+- `flex-orch postgres start | status | stop | delete --yes` runs a local
+  TimescaleDB with Docker Compose, from a pinned image, listening on
+  `127.0.0.1`, with its data in a Docker volume (`flexorchestrator.pg_service`).
+- `orch.append_data(name, df, overlap=)` adds rows to a stored dataset: new
+  readings from a logging drive, or a backfill. A column left out is a gap;
+  flags, stream metadata and history carry over, and the manifest records each
+  append. `StoredData` reports `appended`, `replaced` and `skipped` rows.
+  Acquirium can't add to a stored run, so there it raises.
+- `overlap=` on `store_streams` and `append_data` says what happens at a
+  timestamp that's already stored: `"keep"` the stored value (the default, so
+  sending the same data again adds nothing), `"replace"` it, or `"error"` and
+  write nothing. `StoredStreams.skipped` counts what was left out.
+- For live drivers: `orch.stream_end(source, stream)` gives a stream's newest
+  sample time, and `orch.drop_stream_data(source, before)` deletes older raw
+  samples while keeping the streams (not on Acquirium).
+- The backend contract gains `extend_run`, `stream_end` and
+  `drop_stream_rows`; `write_stream_rows` takes `overlap=` and returns the
+  samples written per stream. A `postgres` test tier runs every backend test
+  on a compose server the test session starts, and CI runs it on TimescaleDB
+  and plain PostgreSQL.
+- One way to put data in the store and read it back, as a flex-signal
+  `SignalFrame` by default. `store_streams(source, data, units, labels=,
+  property_uris=, replace=)` writes raw data to the general store, a stream
+  of `source` per column: Acquirium's general store (registered with
+  `register_streams`, labelled, linked to a plant property when
+  `property_uris=` names one), or one the memory and files backends now keep
+  too. `get_data` reads every kind of data a fit or model input can select: a
+  dataset (`get_data("meter")`), general-store streams
+  (`get_data(source="historian", streams=["FT_101"])`, `ref_uris=`,
+  `resolve=` by label, `sparql=`), a result's timeseries (`result=`,
+  `keys=`), or a `Selector`, with `start`, `end`, `units=` (converted),
+  `rename=` and `timestamp=`. Each stream of the frame carries its unit, where
+  it came from (`source`: the stream's reference URI, or
+  `result:<tag>@<run_id>`) and a stream's label (`description`); a gap is
+  flagged `MISSING`. `streams(source)`, `find_streams(text)` and `datasets()`
+  list what is stored. Fits and model inputs read through the same path, so
+  a model input's provenance also counts the stored values flex-signal
+  imputed. Tutorial 6 and the `demand_forecast` example load the raw meter
+  with `store_streams`, read it back, clean it and store the result as a
+  dataset.
+- Every unit is stored twice: as given (`source_unit`) and as its QUDT key
+  (`unit`) when one is found, for datasets and streams alike. Not every Pyomo
+  or pint unit is in QUDT: one that isn't is kept as text and read back as
+  given (`stored_unit`).
+- Datasets keep a flex-signal `SignalFrame` whole. `store_data` takes a
+  SignalFrame (as well as a polars or pandas DataFrame) and stores its
+  quality flags, each stream's metadata (`units`, `timestamp`, `source`,
+  `issue_time`, ...) and its history; `get_data` gives them back, so a
+  pipeline's output round-trips exactly (`back.equals(sf)`). A column with
+  any flag set stores its flags as the timeseries `<name>/<column>__flags`;
+  the metadata and history go in the dataset's manifest under `signal`, in
+  the layout flex-signal's Parquet files use, so they belong to each stored
+  run and may change when the dataset is replaced (only units stay with the
+  name). `units=` replaces a SignalFrame's own units. Archives carry the
+  flags (`columns[...].flags`) and the manifest, so an import restores them.
+  Tutorial 6 and the `demand_forecast` example store and read SignalFrames.
 - Outdated results and re-runs. Every result now also records the git commit
   of flex-orchestrator and flex-pse when they were installed from git
   (`flexorch_commit`, `flexpse_commit`). `result(tag).version_check()` says
@@ -113,6 +179,80 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- `orch.delete_study(name)` on a study that doesn't exist no longer raises
+  `StudyNotFoundError`: it warns that there was nothing to delete and returns
+  `False` (`True` when it deleted the study).
+- Reading and storing a dataset no longer does Python work per sample. A
+  year of five-minute data in 36 columns with quality flags reads back in
+  about 2 s instead of 90 s, and stores in 1–2 s on the files backend instead
+  of 20 s. Backends gain `series(study, run_id, labels)`, which returns each
+  timeseries as two numpy arrays: Postgres packs a column into one row on the
+  server, and files and Acquirium hand over their polars frames.
+  `record_many` takes a timeseries as those arrays (`backend.base.Series`)
+  as well as rows; Postgres writes them by binary COPY built with numpy.
+  `data.read` aligns columns and merges flags with numpy, and a pandas or
+  polars table converts by array (`frames.to_arrays`), so storing one costs
+  no more than storing a SignalFrame.
+- `Orchestrator()` with no arguments now keeps studies in a folder on disk,
+  `.flexorch/files` (a `FileBackend`), instead of starting a managed
+  Acquirium. Pass `data_dir=".flexorch"` (`--data-dir .flexorch`) for the
+  Acquirium.
+- `store_streams` no longer overwrites a sample already stored at the same
+  timestamp; pass `overlap="replace"` for that.
+- Storing a dataset, a result, fitted parameters or a spec now records the
+  whole run in one call. The new `backend.record_many(run_id, values)`
+  checks every label first; on Acquirium it sends one
+  `record_experiment_batch` per 250,000 samples instead of one request per
+  column, which cuts the graph overhead of storing wide frames into a study
+  with many runs.
+- Names follow Acquirium's. A selector's `streams` takes stream names with
+  `source` (`{"source": "historian", "streams": ["FT_101"]}`), or
+  `{source_id, stream_name}` pairs: `StreamName.ref_name` is now
+  `stream_name`. `Selector.source`, the key a selector reads, is now
+  `Selector.kind`, and a selector's provenance names it `kind` (was
+  `source`). A dataset column's metadata `unit_text` is now `source_unit`; a
+  dataset's manifest has `units` (the QUDT keys, was `qudt_units`) and
+  `source_units` (as written, was `units`); an archive's dataset column has
+  `unit` (the QUDT key, was `qudt_unit`) and `source_unit` (was `unit`). The
+  backends' general-store methods take `stream_name`, and `stream_info`
+  returns `source_id`, `stream_name`, `label`, `property_uri`, `unit` and
+  `source_unit`. Studies stored before this change need storing again.
+- A dataset read back has each stream's unit as a Pyomo unit where it can:
+  `m3/day`, which pint doesn't read, comes back as `meter**3/day` on a
+  backend that finds its QUDT key. Storing it again under the same name is
+  the same unit, not another one.
+- Stream selector errors are `StorageError` from `get_data` (fits and model
+  inputs still raise `FitError` and `ModelInputError`).
+- Reads return a flex-signal `SignalFrame` by default: the orchestrator's
+  `frame` is now `"signal"` (was `"polars"`), for `get_data`, a result's
+  `to_frame()` and a loaded result's `to_frame()`. Pass `frame="polars"` or
+  `frame="pandas"` (to the orchestrator or the call) for a plain table. A
+  result's SignalFrame carries each key's Pyomo unit and is stamped at the
+  `start` of each step, as flex-pse's results are. A dataset column's
+  missing value now keeps its row (flagged `MISSING`) when the column is
+  read on its own, instead of dropping it. A dataset column can't be named
+  `*__flags`.
+- `delete("data", name)` raises: a dataset can't be deleted, because its
+  columns stay declared in the study, with their units, after its runs are
+  gone (Acquirium can't remove one declaration). Delete the whole study with
+  `delete_study`, or store the data under another name. Storing a dataset
+  name again (`replace=True`) with a column in another unit is refused with
+  a message saying so, in place of the backend's "declared differently".
+- Acquirium is pinned to main at cbf6020 (v0.4.1; DuckDB 2.0). The
+  Acquirium backend reads its renamed columns (`stream_uri`, `stream_name`,
+  `property_uri`, `property_label`) and no longer calls the removed
+  `register_datasource()`. The fit selectors' `ref_uris` and
+  `streams[].ref_name` keep their names.
+- flex-pse is pinned to 0.4.0 (idaes-pse 2.13). Flowsheet specs are schema
+  `0.2.0` (`flex-pse.flowsheet/0.2.0`); flex-pse migrates older ones on load.
+  A surrogate spec's `data` is split into `config` (variables, a multilinear
+  fit's `terms`) and `parameters` (`{name: {"value", "fixed"}}`), so a stored
+  surrogate spec is recognised by its `surrogate_type` alone, and holdout
+  metrics read its `parameters`. A `constant_intensity` surrogate's input must
+  be the variable its unit's energy intensity relates (a pump's `flow_out`).
+  A battery's starting charge is now `charge_init` (was `charge_start`).
+  The units a fit's spec records are written with `^` exponents
+  (`meter^3/hour`), since flex-pse can't parse pint's `**`.
 - flex-orchestrator now depends on flex-signal (a core dependency, from git
   `main`, pinned by commit like Acquirium until it's released), and its own
   copies of flex-signal's code are gone. Model inputs are lined up with

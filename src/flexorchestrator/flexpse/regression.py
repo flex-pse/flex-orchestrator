@@ -2,7 +2,7 @@
 
 :func:`get_regressor` resolves a ``SurrogateType`` name to flex-pse's
 regressor class (``multilinear``: ``LinearRegressor``, ``constant_intensity``:
-``ConstantIntensityRegressor``). Neither 0.2 regressor has ``predict``, so
+``ConstantIntensityRegressor``). Neither regressor has ``predict``, so
 :func:`predict_surrogate` evaluates their surrogate specs for holdout metrics
 and fitted series.
 """
@@ -47,41 +47,47 @@ def get_regressor(name: str) -> type:
 def predict_surrogate(spec: dict[str, Any], X: pd.DataFrame) -> list[float]:
     """Evaluate a ``multilinear`` or ``constant_intensity`` surrogate spec on ``X``.
 
-    ``multilinear`` is its intercept plus each coefficient times its term, a
-    ``*``-separated product of input columns; ``constant_intensity`` is its
-    coefficient times the one input. Values are in the units the spec was
-    fitted in, which are ``X``'s.
+    ``multilinear`` is its ``intercept`` plus each term's parameter times the
+    term, a ``*``-separated product of input columns; ``constant_intensity`` is
+    its ``energy_intensity`` times the one input. Values are in the units the
+    spec was fitted in, which are ``X``'s.
 
     Args:
-        spec: The surrogate spec as JSON (``surrogate_type`` and ``data``).
+        spec: The surrogate spec as JSON, schema 0.2.0: ``surrogate_type``,
+            ``config`` (a ``multilinear`` spec's ``terms``) and ``parameters``
+            (``{name: {"value": ..., "fixed": ...}}``).
         X: The inputs, a column per input variable.
 
     Returns:
         One predicted value per row of ``X``.
 
     Raises:
-        FitError: For another surrogate type, a term ``X`` doesn't have, or a
-            ``constant_intensity`` spec without exactly one coefficient and
-            one input column.
+        FitError: For another surrogate type, a term ``X`` doesn't have or the
+            spec has no parameter for, or a ``constant_intensity`` spec without
+            ``energy_intensity`` and exactly one input column.
     """
     kind = spec.get("surrogate_type")
-    coefficients = spec.get("data", {}).get("coefficients", {})
+    values = {
+        name: float(parameter["value"])
+        for name, parameter in spec.get("parameters", {}).items()
+    }
     if kind == "constant_intensity":
-        if len(coefficients) != 1 or X.shape[1] != 1:
+        if "energy_intensity" not in values or X.shape[1] != 1:
             raise FitError(
-                "A constant_intensity fit has one coefficient and one input column."
+                "A constant_intensity fit has an energy_intensity and one input "
+                "column."
             )
-        (coefficient,) = coefficients.values()
-        return [float(v) * coefficient for v in X.iloc[:, 0]]
+        return [float(v) * values["energy_intensity"] for v in X.iloc[:, 0]]
     if kind != "multilinear":
         raise FitError(
             f"Can't evaluate a {kind!r} surrogate; only multilinear and "
             "constant_intensity are evaluated here."
         )
-    total = pd.Series(float(coefficients.get("intercept", 0.0)), index=X.index)
-    for term, coefficient in coefficients.items():
-        if term == "intercept":
-            continue
+    total = pd.Series(values.get("intercept", 0.0), index=X.index)
+    for term in spec.get("config", {}).get("terms", []):
+        if term not in values:
+            raise FitError(f"The surrogate's term {term!r} has no parameter.")
+        coefficient = values[term]
         product = pd.Series(1.0, index=X.index)
         for factor in term.split("*"):
             if factor not in X.columns:

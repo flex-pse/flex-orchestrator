@@ -2,7 +2,8 @@
 
 Runs in the main process, which holds the store; the values it returns are
 plain data a Ray worker builds with. Each entry's selector is loaded with the
-fit selectors (``fitting.selectors.load``) over the window flex-signal's
+fit selectors (``fitting.selectors.load``, as a SignalFrame with its stored
+flags) over the window flex-signal's
 :func:`~flexsignal.handoff.data_window` names, then
 :func:`flexsignal.handoff.to_grid` lines it up with the model's time steps:
 
@@ -30,11 +31,12 @@ import pandas as pd
 from flexsignal import SignalError
 from flexsignal.handoff import data_window, grids_of, targets, to_grid, values_hash
 
+from flexorchestrator.access import describe
 from flexorchestrator.errors import FitError, ModelInputError
 from flexorchestrator.fitting import selectors
 from flexorchestrator.fitting.models import Selector, Window
 from flexorchestrator.inputs.models import ALIGNMENT, ModelInput
-from flexorchestrator.signals import reraised, signal_frame
+from flexorchestrator.signals import reraised
 
 
 @dataclass
@@ -137,7 +139,7 @@ def _entry(
     # The columns, renamed to paths, say which scopes the entry sets.
     plan: dict[str, list[tuple[str, str]]] = {}
     for column in columns:
-        with reraised(ModelInputError, f"Model input {_describe(entry)}: "):
+        with reraised(ModelInputError, f"Model input {describe(entry)}: "):
             found_targets = targets(column, scopes)
         for scope, target in found_targets:
             plan.setdefault(scope, []).append((column, target))
@@ -180,13 +182,12 @@ def _to_grid(
     columns: list[str],
 ) -> Any:
     """Line an entry's columns up with one time axis (flex-signal's ``to_grid``)."""
-    signal = signal_frame(data.frame, data.units, data.timestamp)
     try:
-        return to_grid(signal, grid, options, columns=columns)
+        return to_grid(data.signal, grid, options, columns=columns)
     except SignalError as exc:
         column = f" ({exc.field!r})" if exc.field else ""
         raise ModelInputError(
-            f"Model input {_describe(entry)}{column}: {exc.message}"
+            f"Model input {describe(entry)}{column}: {exc.message}"
         ) from exc
 
 
@@ -213,7 +214,7 @@ def _probe(
         except ModelInputError as exc:
             error = error or exc
             continue
-        return list(loaded[scope].frame.columns)
+        return list(loaded[scope].signal.columns)
     raise error
 
 
@@ -227,10 +228,10 @@ def _read(
     """Load an entry's data for one time axis: the window ``to_grid`` reads."""
     if grid is None and entry.reduce is None:
         raise ModelInputError(
-            f"Model input {_describe(entry)} gives a series, but the model has "
+            f"Model input {describe(entry)} gives a series, but the model has "
             "no time axis (its time_grid hook returned None); set reduce."
         )
-    with reraised(ModelInputError, f"Model input {_describe(entry)}: "):
+    with reraised(ModelInputError, f"Model input {describe(entry)}: "):
         bounds = data_window(grid, entry.grid_options())
     window = None
     if bounds is not None:
@@ -259,7 +260,3 @@ def _load(
 
 def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
-
-
-def _describe(entry: ModelInput) -> str:
-    return f"{{{entry.source!r}: {getattr(entry, entry.source)!r}}}"

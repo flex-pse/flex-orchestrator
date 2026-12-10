@@ -21,7 +21,7 @@ def _load(name: str) -> dict:
 
 
 DEMO_SPEC: dict = {
-    "schema_version": "0.1.1",
+    "schema_version": "0.2.0",
     "name": "demo",
     "elements": [
         {
@@ -75,15 +75,19 @@ DEMO_SPEC: dict = {
     ],
 }
 """dict: A six-hour version of flex-pse's ``plant_config_demo.json``
-(schema 0.1.1) with a flat energy price instead of a tariff file, so it builds
+(schema 0.2.0) with a flat energy price instead of a tariff file, so it builds
 from any working directory."""
 
 LINEAR_POWER: dict = {
     "surrogate_type": "multilinear",
-    "data": {
+    "config": {
         "input_variables": {"flow_in": "m^3/hr"},
         "output_variables": {"power_electrical": "kW"},
-        "coefficients": {"intercept": 0.0, "flow_in": 0.6},
+        "terms": ["flow_in"],
+    },
+    "parameters": {
+        "intercept": {"value": 0.0, "fixed": True},
+        "flow_in": {"value": 0.6, "fixed": True},
     },
 }
 """dict: A multilinear surrogate for ``demo.pump``'s power relation:

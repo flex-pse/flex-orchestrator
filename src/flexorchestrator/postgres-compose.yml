@@ -1,0 +1,42 @@
+# A Postgres (TimescaleDB) server for flex-orchestrator's Postgres backend.
+#
+# `flex-orch postgres start` runs this file (see flexorchestrator.pg_service);
+# you can also run it yourself with Docker Engine and the Compose plugin:
+#
+#   POSTGRES_PASSWORD=... docker compose -p flexorch-pg-default \
+#       -f postgres-compose.yml up -d --wait
+#
+# Nothing here holds a secret. The password is read from the environment, and
+# only when the volume is first created; after that it lives in the database.
+# The port is published on 127.0.0.1 unless FLEXORCH_PG_LISTEN says otherwise.
+#
+# TimescaleDB's hypertables are Apache-2.0. Its compression (the backend's
+# compress_after) is under the Timescale License: free to self-host, not to
+# resell as a hosted database. FLEXORCH_PG_IMAGE=postgres:17 runs plain Postgres.
+services:
+  db:
+    image: ${FLEXORCH_PG_IMAGE:-timescale/timescaledb:2.32.2-pg17@sha256:844aeb5302947ea03687b2d36e385632095b1aaf5c13ecea5380b25856ea33bc}
+    environment:
+      POSTGRES_USER: ${FLEXORCH_PG_USER:-flexorch}
+      POSTGRES_DB: ${FLEXORCH_PG_DB:-flexorch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      # scram-sha-256 with a password; "trust" only for throwaway test servers
+      # on 127.0.0.1 (pg_service refuses it on any other address).
+      POSTGRES_HOST_AUTH_METHOD: ${FLEXORCH_PG_AUTH:-scram-sha-256}
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      - "${FLEXORCH_PG_LISTEN:-127.0.0.1}:${FLEXORCH_PG_PORT:-5432}:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first start the server answers on its socket only,
+      # so a socket check would pass before it's ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  data:

@@ -154,11 +154,58 @@ def test_the_real_orchestrator_factory(monkeypatch):
     args = cli._parser().parse_args(["--data-dir", "d", "--plugin", "p", "commands"])
     assert cli._orchestrator(args) == "orch"
     assert seen == {
+        "postgres": None,
         "data_dir": "d",
         "db": None,
         "acquirium_url": None,
         "plugins": ["p"],
     }
+    seen.clear()
+    url = "postgresql://flexorch@127.0.0.1/flexorch"
+    cli._orchestrator(cli._parser().parse_args(["--postgres", url, "commands"]))
+    assert seen["postgres"] == url and seen["data_dir"] is None
+
+
+def test_postgres_starts_and_reports_a_local_server(monkeypatch, capsys):
+    from flexorchestrator import pg_service
+
+    calls = []
+    server = pg_service.PostgresServer(
+        "lab",
+        "flexorch-pg-lab",
+        True,
+        "postgresql://flexorch@127.0.0.1:5433/flexorch",
+        5433,
+        "127.0.0.1",
+        "img",
+        "flexorch-pg-lab_data",
+        True,
+        "2.32.2",
+    )
+
+    def fake(action):
+        def call(*args, **kwargs):
+            calls.append((action, args, kwargs))
+            return True if action == "delete" else server
+
+        return call
+
+    for action in ("start", "status", "stop", "delete"):
+        monkeypatch.setattr(pg_service, action, fake(action))
+    code, out, _ = run(capsys, "postgres", "start", "--name", "lab", "--port", "5433")
+    assert code == 0 and out["url"] == server.url and out["timescale"] == "2.32.2"
+    assert calls[-1] == (
+        "start",
+        ("lab",),
+        {"port": 5433, "listen": "127.0.0.1", "image": None},
+    )
+    code, _, err = run(capsys, "postgres", "delete", "--name", "lab")
+    assert code == 1 and "--yes" in err and "flexorch-pg-lab_data" in err
+    assert not any(action == "delete" for action, *_ in calls)
+    code, out, _ = run(capsys, "postgres", "delete", "--name", "lab", "--yes")
+    assert code == 0 and out == {"deleted": True, "volume": "flexorch-pg-lab_data"}
+    code, _, err = run(capsys, "--files", "x", "postgres", "status")
+    assert code == 1 and "its own options" in err
 
 
 def test_files_runs_on_a_folder_with_no_acquirium(tmp_path, capsys):
@@ -175,7 +222,7 @@ def test_files_runs_on_a_folder_with_no_acquirium(tmp_path, capsys):
         assert orch.model_spec("base").spec == {"value": 1.0}
     with pytest.raises(SystemExit):
         cli.main(["--files", copy, "--data-dir", "d", "commands"])
-    assert "takes no --data-dir" in capsys.readouterr().err
+    assert "take no --data-dir" in capsys.readouterr().err
 
 
 class Awkward(BaseModel):

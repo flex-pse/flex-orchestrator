@@ -53,10 +53,9 @@ def experiment(ac, data):
 def streams(ac, data):
     """Store ``data`` as plain streams of one source; return (setup, write) seconds."""
     t0 = time.perf_counter()
-    ac.register_datasource("bench")
     ac.register_streams(
         [
-            {"source_id": "bench", "ref_name": key, "value_kind": "numeric"}
+            {"source_id": "bench", "stream_name": key, "value_kind": "numeric"}
             for key in data
         ]
     )

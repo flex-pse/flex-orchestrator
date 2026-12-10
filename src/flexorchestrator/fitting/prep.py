@@ -20,7 +20,7 @@ from flexsignal.handoff import split_holdout as _split_holdout
 from flexorchestrator.errors import FitError
 from flexorchestrator.fitting.models import Window
 from flexorchestrator.fitting.selectors import Selected
-from flexorchestrator.signals import reraised, signal_frame
+from flexorchestrator.signals import reraised
 
 __all__ = ["Prepared", "data_hash", "prepare", "read_window", "split_holdout"]
 
@@ -59,8 +59,8 @@ def prepare(xs: list[Selected], ys: list[Selected], prep: FitPrep) -> Prepared:
     """
     with reraised(FitError):
         found = fit_data(
-            [signal_frame(p.frame, p.units, p.timestamp) for p in xs],
-            [signal_frame(p.frame, p.units, p.timestamp) for p in ys],
+            [p.signal for p in xs],
+            [p.signal for p in ys],
             prep,
         )
     return Prepared(

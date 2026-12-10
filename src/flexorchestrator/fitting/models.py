@@ -13,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexorchestrator.errors import FitError
 
-SOURCES = ("dataset", "result", "ref_uris", "streams", "resolve", "sparql")
-"""tuple[str, ...]: The keys that pick a selector's source; each has exactly one."""
+KINDS = ("dataset", "result", "ref_uris", "streams", "resolve", "sparql")
+"""tuple[str, ...]: The keys that pick what a selector reads; each has exactly one."""
 
 
 class _Strict(BaseModel):
@@ -36,33 +36,37 @@ class Window(_Strict):
 
 
 class StreamName(_Strict):
-    """A general-store stream by the names its driver registered it with.
+    """A general-store stream by the names it was registered with (Acquirium's).
 
     Attributes:
         source_id: The datasource, e.g. ``"historian"``.
-        ref_name: The stream's name in that source, e.g. ``"FT_101"``.
+        stream_name: The stream's name in that source, e.g. ``"FT_101"``.
     """
 
     source_id: str
-    ref_name: str
+    stream_name: str
 
 
 class Selector(_Strict):
-    """Where one or more columns of fit data come from.
+    """Where one or more columns of stored data come from.
 
-    Exactly one source key is set:
+    :meth:`~flexorchestrator.Orchestrator.get_data` reads one, and so do fits
+    and model inputs. Exactly one of these keys (``KINDS``) is set:
 
     - ``dataset`` (with optional ``study`` and ``columns``): a dataset of this
       study, or of another study in the same store;
     - ``result`` (with ``keys``): exported values of a stored result;
     - ``ref_uris``: streams of the general store, by reference URI;
-    - ``streams``: streams of the general store, by ``source_id`` and
-      ``ref_name``;
+    - ``streams``: streams of the general store, by name: stream names of
+      one ``source`` (``{"source": "historian", "streams": ["FT_101"]}``), or
+      ``{source_id, stream_name}`` pairs, which can name several sources;
     - ``resolve``: the one general-store stream whose label matches this text;
     - ``sparql``: a read-only SPARQL ``SELECT`` whose first column is stream
       references.
 
     Attributes:
+        source: The datasource the ``streams`` names belong to; only with
+            ``streams``.
         start: Only samples stamped at or after this time.
         end: Only samples stamped at or before this time.
         units: Units to convert to: one for every column, or ``{column: unit}``
@@ -92,7 +96,8 @@ class Selector(_Strict):
     result: str | None = None
     keys: list[str] | None = None
     ref_uris: list[str] | None = None
-    streams: list[StreamName] | None = None
+    streams: list[StreamName | str] | None = None
+    source: str | None = None
     resolve: str | None = None
     sparql: str | None = None
     start: datetime | None = None
@@ -102,13 +107,29 @@ class Selector(_Strict):
     timestamp: TimestampMark | None = None
 
     @model_validator(mode="after")
-    def _one_source(self) -> "Selector":
-        given = [key for key in SOURCES if getattr(self, key) is not None]
+    def _one_kind(self) -> "Selector":
+        given = [key for key in KINDS if getattr(self, key) is not None]
         if len(given) != 1:
             raise ValueError(
-                f"a selector needs exactly one of {list(SOURCES)}, got "
+                f"a selector needs exactly one of {list(KINDS)}, got "
                 f"{given or 'none'}"
             )
+        if self.source is not None and self.streams is None:
+            raise ValueError("'source' only goes with 'streams'")
+        if self.streams is not None:
+            if self.source is None and any(isinstance(s, str) for s in self.streams):
+                raise ValueError(
+                    "stream names need the 'source' they belong to; give source= "
+                    "or {source_id, stream_name} pairs"
+                )
+            self.streams = [
+                (
+                    StreamName(source_id=self.source, stream_name=s)
+                    if isinstance(s, str)
+                    else s
+                )
+                for s in self.streams
+            ]
         if self.study is not None and self.dataset is None:
             raise ValueError("'study' only goes with 'dataset'")
         if self.columns is not None and self.dataset is None:
@@ -121,9 +142,9 @@ class Selector(_Strict):
         return self
 
     @property
-    def source(self) -> str:
-        """Which source key is set."""
-        return next(key for key in SOURCES if getattr(self, key) is not None)
+    def kind(self) -> str:
+        """Which of ``KINDS`` the selector reads."""
+        return next(key for key in KINDS if getattr(self, key) is not None)
 
 
 Selectors = Selector | list[Selector]

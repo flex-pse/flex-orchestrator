@@ -51,7 +51,7 @@ BATTERY = "battery.energy_capacity"
 def flowsheet():
     """A one-day pump load, solar and a cyclic battery, flat priced."""
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.2.0",
         "name": "base",
         "elements": [
             {

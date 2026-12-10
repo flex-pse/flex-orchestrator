@@ -107,7 +107,10 @@ def test_nan_is_missing(demo_model):
 
 def test_custom_only_is_a_scalar_per_element(surrogate_model):
     data = export_model_data(surrogate_model)
-    assert keys_of(data, COEFFS) == [f"{COEFFS}[flow_out]", f"{COEFFS}[intercept]"]
+    assert sorted(keys_of(data, COEFFS)) == [
+        f"{COEFFS}[flow_out]",
+        f"{COEFFS}[intercept]",
+    ]
     intercept = data[f"{COEFFS}[intercept]"]
     assert (intercept.kind, intercept.value, intercept.index) == (
         "scalar",

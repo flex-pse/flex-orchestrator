@@ -25,6 +25,7 @@ The package's extras pull in what each optional part needs:
 | Extra | For |
 | --- | --- |
 | `acquirium` | The Acquirium backend (installed by both environment files). |
+| `postgres` | The Postgres (TimescaleDB) backend, on psycopg (installed by `environment-dev.yml`). |
 | `flexpse` | The default build and solve hooks, on flex-pse. |
 | `ray` | Running studies and fits in parallel (`max_workers > 1`). |
 | `pyomo` | The model data exporter, without the rest of flex-pse. |

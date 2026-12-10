@@ -1,7 +1,7 @@
 name: CI
 
 # Lint gates everything; unit and component run on Linux
-# and Windows, integration on Linux. Benchmarks are opt-in and don't run here.
+# and Windows, integration and postgres on Linux. Benchmarks are opt-in and don't run here.
 # The test jobs build environment-dev.yml, so they use the same pinned flex-pse,
 # Acquirium, solvers and tool versions as a developer's flex-orch-dev env.
 
@@ -87,3 +87,26 @@ jobs:
           environment-file: environment-dev.yml
           cache-environment: true
       - run: pytest -m integration -p no:cacheprovider
+
+  postgres:
+    name: postgres (${{ matrix.image }})
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The pinned TimescaleDB image, and plain PostgreSQL (no hypertables).
+        image: [timescale, plain]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment-dev.yml
+          cache-environment: true
+      # The postgres_url fixture starts one compose server per run and deletes it.
+      - run: |
+          if [ "${{ matrix.image }}" = plain ]; then
+            export FLEXORCH_TEST_PG_IMAGE="postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+          fi
+          pytest -m postgres -n auto -p no:cacheprovider
