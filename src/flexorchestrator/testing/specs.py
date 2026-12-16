@@ -80,11 +80,12 @@ from any working directory."""
 
 LINEAR_POWER: dict = {
     "surrogate_type": "multilinear",
-    "data": {
+    "config": {
         "input_variables": {"flow_in": "m^3/hr"},
         "output_variables": {"power_electrical": "kW"},
-        "coefficients": {"intercept": 0.0, "flow_in": 0.6},
+        "terms": ["flow_in"],
     },
+    "parameters": {"intercept": {"value": 0.0}, "flow_in": {"value": 0.6}},
 }
 """dict: A multilinear surrogate for ``demo.pump``'s power relation:
 0.6 kWh/m^3, no offset."""

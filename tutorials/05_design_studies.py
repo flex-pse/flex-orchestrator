@@ -654,11 +654,11 @@ def _(alt, model, pd, pyo):
             ],
         }
     ).melt("time", ["charging", "discharging"], "battery", "kW")
-    # charge[t] is what the battery holds at the end of step t; charge_start
+    # charge[t] is what the battery holds at the end of step t; charge_init
     # what it holds at 00:00, which the solve chooses (fix_initial_state is
     # off) and the cyclic constraint keeps at or below the day's last charge.
     _levels = [pyo.value(_july.battery.charge[t]) for t in _steps]
-    _start = pyo.value(_july.battery.charge_start)
+    _start = pyo.value(_july.battery.charge_init)
     _stored_data = pd.DataFrame(
         {"time": [_when[0], *(_when + _hour)], "stored": [_start, *_levels]}
     )

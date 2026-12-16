@@ -133,11 +133,11 @@ def test_apply_surrogate_adds_element_without_mutating_input():
 def test_apply_surrogate_replaces_same_unit_and_relation_only():
     spec = apply_surrogate(DEMO_SPEC, "demo.pump", LINEAR_POWER)
     other = copy.deepcopy(LINEAR_POWER)
-    other["data"]["coefficients"]["flow_in"] = 0.7
+    other["parameters"]["flow_in"]["value"] = 0.7
     spec = apply_surrogate(spec, "demo.pump", other)
     spec = apply_surrogate(spec, "demo.pump", LINEAR_POWER, relation="other_relation")
     assert [
-        (e["relation"], e["data"]["coefficients"]["flow_in"]) for e in surrogates(spec)
+        (e["relation"], e["parameters"]["flow_in"]["value"]) for e in surrogates(spec)
     ] == [
         ("power_electrical_relation", 0.7),
         ("other_relation", 0.6),
@@ -153,7 +153,7 @@ def test_apply_surrogate_unknown_unit_lists_units():
 @pytest.mark.unit
 def test_apply_surrogate_invalid_spec():
     with pytest.raises(SpecError, match="Invalid surrogate spec"):
-        apply_surrogate(DEMO_SPEC, "demo.pump", {"surrogate_type": "nope", "data": {}})
+        apply_surrogate(DEMO_SPEC, "demo.pump", {"surrogate_type": "nope"})
 
 
 @pytest.mark.unit
@@ -175,7 +175,7 @@ def test_swap_surrogate_unknown_unit():
 def test_swap_surrogate_invalid_spec():
     model = build(DEMO_SPEC)
     with pytest.raises(SpecError, match="Invalid surrogate spec"):
-        swap_surrogate(model, "demo.pump", {"data": {}})
+        swap_surrogate(model, "demo.pump", {"parameters": {}})
 
 
 # Solving. get_solver classifies the demo as an LP, so it routes to HiGHS.
@@ -241,8 +241,8 @@ def _schema_0_1_0_spec():
 @pytest.mark.filterwarnings("ignore::flexcore.exceptions.FlexMigrationWarning")
 def test_older_schema_is_stored_migrated_and_labelled_so():
     spec, spec_format = normalise_spec("model_spec", _schema_0_1_0_spec())
-    assert spec_format == "flex-pse.flowsheet/0.1.1"
-    assert spec["schema_version"] == "0.1.1"
+    assert spec_format == "flex-pse.flowsheet/0.2.1"
+    assert spec["schema_version"] == "0.2.1"
     battery = next(e for e in spec["elements"] if e.get("name") == "demo.battery")
     assert "energy_capacity" in battery["construction_options"]
 
@@ -271,8 +271,10 @@ def fit_multilinear():
 
 
 def fit_constant_intensity():
-    power = pd.DataFrame({"power_electrical": 0.7 * FLOW["flow_in"]})
-    regressor = get_regressor("constant_intensity")().fit(FLOW, power)
+    # demo.pump's intensity relates flow_out, so the fit's input is named that.
+    flow = FLOW.rename(columns={"flow_in": "flow_out"})
+    power = pd.DataFrame({"power_electrical": 0.7 * flow["flow_out"]})
+    regressor = get_regressor("constant_intensity")().fit(flow, power)
     return regressor.to_surrogate_spec(input_units="m^3/hr", output_units="kW")
 
 
@@ -282,7 +284,10 @@ SURROGATE_CASES = {
     "constant_intensity": (fit_constant_intensity, {"energy_intensity": 0.7}, 7.0),
 }
 
-RESERVED_TYPES = ["quadratic", "exponential", "arima", "neural_network"]
+# arima is implemented by flex-pse 0.4.1 but has no SURROGATE_CASES entry yet: its fit
+# needs a time series and no power value to assert. Move it into SURROGATE_CASES.
+PENDING_CASES = ["arima"]
+RESERVED_TYPES = ["quadratic", "exponential", "neural_network"]
 
 
 @pytest.fixture(params=sorted(SURROGATE_CASES))
@@ -294,14 +299,15 @@ def surrogate_case(request):
 @pytest.mark.unit
 def test_cases_cover_every_implemented_type():
     implemented = {t.value for t in SurrogateType} - set(RESERVED_TYPES)
-    assert implemented == set(SURROGATE_CASES)
+    assert implemented == set(SURROGATE_CASES) | set(PENDING_CASES)
 
 
 @pytest.mark.unit
 def test_regressor_recovers_known_coefficients(surrogate_case):
     surrogate_type, spec, coefficients, _ = surrogate_case
     assert spec["surrogate_type"] == surrogate_type
-    assert spec["data"]["coefficients"] == pytest.approx(coefficients)
+    values = {name: state["value"] for name, state in spec["parameters"].items()}
+    assert values == pytest.approx(coefficients)
 
 
 @pytest.mark.unit
@@ -331,9 +337,7 @@ def test_reserved_types_still_unimplemented(surrogate_type):
         get_regressor(surrogate_type)
     with pytest.raises(NotImplementedError):
         build(
-            apply_surrogate(
-                DEMO_SPEC, "demo.pump", {"surrogate_type": surrogate_type, "data": {}}
-            )
+            apply_surrogate(DEMO_SPEC, "demo.pump", {"surrogate_type": surrogate_type})
         )
 
 
@@ -343,7 +347,7 @@ def test_reserved_types_still_unimplemented(surrogate_type):
 @pytest.mark.unit
 def test_model_spec_record_validates_with_flexpse():
     record = SpecRecord.create("model_spec", "base", DEMO_SPEC)
-    assert record.spec_format == "flex-pse.flowsheet/0.1.1"
+    assert record.spec_format == "flex-pse.flowsheet/0.2.1"
     bad = {
         **DEMO_SPEC,
         "elements": [e for e in DEMO_SPEC["elements"] if e["kind"] != "time"],

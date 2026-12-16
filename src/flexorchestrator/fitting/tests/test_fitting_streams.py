@@ -88,8 +88,8 @@ def test_fit_from_general_store_streams(aq_orch, historian):
     assert record.coefficients["flow_in"] == pytest.approx(0.5)
     assert record.n_samples == 24
     spec = aq_orch.surrogate_spec("biogas").spec
-    assert spec["data"]["input_variables"] == {"flow_in": "meter**3/hour"}
-    assert spec["data"]["output_variables"] == {"biogas_volume": "m^3/hr"}
+    assert spec["config"]["input_variables"] == {"flow_in": "meter^3/hour"}
+    assert spec["config"]["output_variables"] == {"biogas_volume": "m^3/hr"}
     [fit] = store.read_all(aq_orch)
     resolved = fit["training_data"]["resolved"]
     assert resolved["X"][0]["refs"] == {"flow_in": refs["feed"]}

@@ -86,10 +86,12 @@ from flexorchestrator.specs import (
     SpecRecord,
     SpecRecordWithFiles,
     check_tag,
+    detect_format,
     is_design_spec,
     normalise_spec,
     run_hash,
     to_json_spec,
+    validate_with_files,
 )
 
 _VERSION_KEYS = {
@@ -1024,9 +1026,18 @@ class Orchestrator:
                 ref.name: (ref, parent_files[ref.name])
                 for ref in parent_record.assets.values()
             }
-        data, spec_format = normalise_spec(kind, spec, spec_format)
+        detected = spec_format is None
+        data, spec_format = normalise_spec(kind, spec, spec_format, validate=False)
         references = find_assets(data, spec_format, pointers)
         data, refs, files = collect_assets(data, references, base_dir, known, given)
+        # Validated after the files are collected, so the files are there to check.
+        inherited = {name: content for name, (_, content) in known.items()}
+        checked = validate_with_files(data, spec_format, refs, {**inherited, **files})
+        if checked is not None:
+            data = checked
+            if detected:
+                # Validating can migrate the spec to a newer schema.
+                spec_format = detect_format(data)
         record = SpecRecord.create(
             kind,
             tag,

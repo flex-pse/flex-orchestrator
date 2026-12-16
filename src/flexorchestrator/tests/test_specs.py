@@ -21,7 +21,7 @@ from flexorchestrator.specs import (
 pytestmark = pytest.mark.unit
 
 FLOWSHEET = {"schema_version": "0.1.1", "name": "demo", "elements": []}
-SURROGATE = {"surrogate_type": "multilinear", "data": {}}
+SURROGATE = {"surrogate_type": "multilinear", "parameters": {}}
 
 
 class Point(BaseModel):

@@ -21,12 +21,14 @@ import importlib.util
 import json
 import logging
 import re
+import tempfile
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from flexorchestrator.assets import AssetRef
+from flexorchestrator.assets import AssetRef, find_assets, materialize_spec, set_pointer
 from flexorchestrator.errors import SpecError
 from flexorchestrator.hooks import import_hook
 
@@ -249,12 +251,12 @@ def detect_format(spec: Mapping[str, Any]) -> str:
         ``"flex-pse.design"`` for a flex-pse design study, otherwise ``"json"``.
 
     Example:
-        >>> detect_format({"surrogate_type": "multilinear", "data": {}})
+        >>> detect_format({"surrogate_type": "multilinear", "parameters": {}})
         'flex-pse.surrogate'
     """
     if "elements" in spec and "schema_version" in spec:
         return f"{FLEXPSE_FLOWSHEET}/{spec['schema_version']}"
-    if "surrogate_type" in spec and "data" in spec:
+    if "surrogate_type" in spec and ("parameters" in spec or "config" in spec):
         return FLEXPSE_SURROGATE
     if is_design_spec(spec):
         return FLEXPSE_DESIGN
@@ -293,6 +295,46 @@ def validate_spec(spec: dict[str, Any], spec_format: str) -> dict[str, Any] | No
         )
         return None
     return to_json_spec(import_hook(validator)(spec))
+
+
+def validate_with_files(
+    spec: dict[str, Any],
+    spec_format: str,
+    assets: Mapping[str, AssetRef],
+    files: Mapping[str, bytes],
+) -> dict[str, Any] | None:
+    """Validate ``spec`` with its referenced files on disk, then keep the stored names.
+
+    flex-pse checks a referenced file (a tariff, say) when it validates a spec, and
+    resolves a relative path against the working directory. So the files are written
+    to a temporary folder and the spec pointed at them while it is validated; the
+    result points back at the stored names, which is what gets stored.
+
+    Args:
+        spec: The spec, holding stored asset names.
+        spec_format: Its format.
+        assets: Its ``{JSON pointer: AssetRef}``, including any inherited from a parent.
+        files: ``{name: bytes}`` for every asset.
+
+    Returns:
+        The normalised spec, or ``None`` if no validator ran.
+
+    Raises:
+        SpecError: If the validator rejects the spec.
+    """
+    if not assets:
+        return validate_spec(spec, spec_format)
+    with tempfile.TemporaryDirectory() as directory:
+        materialized = materialize_spec(spec, assets, files, directory)
+        validated = validate_spec(materialized, spec_format)
+        if validated is None:
+            return None
+        root = Path(directory).resolve()
+        names = {str((root / ref.name).resolve()): ref.name for ref in assets.values()}
+        for pointer, path in find_assets(validated, spec_format, assets).items():
+            if path in names:
+                set_pointer(validated, pointer, names[path])
+        return validated
 
 
 def check_tag(tag: str) -> str:
