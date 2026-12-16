@@ -27,6 +27,9 @@ flex-orch = "flexorchestrator.cli:main"
 flexpse = ["flex-pse[parameterize,solvers]"]
 # The Acquirium backend; Acquirium (PR #78) is installed the same way as flex-pse.
 acquirium = ["acquirium", "requests"]
+# The Postgres backend (TimescaleDB when the server has it). psycopg is LGPL-3.0,
+# used unmodified as a dependency; the binary wheel bundles libpq and OpenSSL.
+postgres = ["psycopg[binary,pool]>=3.2"]
 # Parallel studies and fits (max_workers > 1); Acquirium installs it too.
 ray = ["ray>=2.59"]
 dev = [
@@ -35,6 +38,8 @@ dev = [
     "pytest-timeout",
     "import-linter",
     "jsonschema",
+    # The Postgres test fixture shares one server between xdist workers.
+    "filelock",
     "ruff==0.15.20",
     "black==26.5.1",
     "pre-commit",
@@ -56,6 +61,7 @@ markers = [
     "component: embedded Acquirium and/or small solves with HiGHS/IPOPT",
     "integration: tenant stacks, example scripts, isolation suite, restore drill",
     "benchmark: opt-in load tests",
+    "postgres: the Postgres backend, on a server the test fixture starts with Docker Compose (or FLEXORCH_TEST_PG)",
     "on_acquirium: run on the shared Acquirium as well as memory and files",
     "needs_highs: skip if the HiGHS solver is unavailable",
     "needs_ipopt: skip if the IPOPT solver is unavailable",

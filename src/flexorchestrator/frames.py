@@ -2,7 +2,8 @@
 
 The orchestrator works on plain columns: a list of UTC timestamps and one list
 of values per column. This module turns a DataFrame of either kind into that,
-and back.
+and back. Data comes out as a flex-signal ``SignalFrame`` by default
+(``"signal"``); ``flexorchestrator.signals`` converts datasets.
 """
 
 import math
@@ -10,14 +11,16 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 import polars as pl
+from flexsignal import SignalFrame
 
 from flexorchestrator.backend.base import align, to_utc
 from flexorchestrator.errors import StorageError
 
-FrameKind = Literal["polars", "pandas"]
-FRAME_KINDS = ("polars", "pandas")
+FrameKind = Literal["signal", "polars", "pandas"]
+FRAME_KINDS = ("signal", "polars", "pandas")
 TIME = "time"
 """str: The name of the time column (polars) or index (pandas) on the way out."""
 
@@ -39,7 +42,7 @@ def check_frame(frame: Any) -> FrameKind:
     """Return ``frame`` if it names a frame kind.
 
     Raises:
-        ValueError: If ``frame`` isn't ``"polars"`` or ``"pandas"``.
+        ValueError: If ``frame`` isn't ``"signal"``, ``"polars"`` or ``"pandas"``.
     """
     if frame not in FRAME_KINDS:
         raise ValueError(f"frame must be one of {FRAME_KINDS}, not {frame!r}.")
@@ -76,6 +79,104 @@ def to_columns(
     }
 
 
+def to_arrays(
+    df: Any, time_column: str | None = None
+) -> tuple[pd.DatetimeIndex, dict[str, np.ndarray]]:
+    """Split a DataFrame into a UTC index and float columns, by array.
+
+    The same as :func:`to_columns`, with the same checks and errors, without a
+    Python object per value: a numeric column converts as a whole, and only a
+    column of Python objects is checked value by value.
+
+    Returns:
+        ``(index, {column: values})``, the values ``float64`` with NaN where
+        one is missing.
+
+    Raises:
+        StorageError: As :func:`to_columns`.
+    """
+    if frame_kind(df) == "pandas":
+        index, columns = _pandas_arrays(df, time_column)
+    else:
+        index, columns = _polars_arrays(df, time_column)
+    if index.has_duplicates:
+        raise StorageError("The time column has repeated timestamps.")
+    out = {}
+    for name, (values, numeric) in columns.items():
+        if not numeric:
+            numbers = [_number(name, value) for value in values]
+            values = np.array(
+                [math.nan if v is None else v for v in numbers], dtype="float64"
+            )
+        elif np.isinf(values).any():
+            raise StorageError(f"Column {name!r} holds an infinite value.")
+        out[name] = values
+    return index, out
+
+
+def _utc_index(times: Any) -> pd.DatetimeIndex:
+    index = pd.DatetimeIndex(times).rename(None)
+    return index.tz_localize("UTC") if index.tz is None else index.tz_convert("UTC")
+
+
+def _pandas_arrays(df: Any, time_column: str | None) -> tuple[Any, dict]:
+    if time_column is None:
+        if not isinstance(df.index, pd.DatetimeIndex):
+            raise StorageError(
+                "A pandas DataFrame needs a DatetimeIndex, or time_column= naming "
+                "its datetime column."
+            )
+        times, values = df.index, df
+    else:
+        _need(time_column, df.columns)
+        if pd.api.types.is_numeric_dtype(df[time_column]):
+            # pandas would read numbers as nanoseconds since 1970.
+            raise StorageError(f"Time column {time_column!r} isn't a datetime column.")
+        times = df[time_column]
+        values = df.drop(columns=[time_column])
+    columns = {}
+    for name in values.columns:
+        column = values[name]
+        numeric = pd.api.types.is_numeric_dtype(
+            column
+        ) and not pd.api.types.is_bool_dtype(column)
+        columns[str(name)] = (
+            (column.to_numpy(dtype="float64", na_value=np.nan), True)
+            if numeric
+            else (column.tolist(), False)
+        )
+    return _utc_index(times), columns
+
+
+def _polars_arrays(df: Any, time_column: str | None) -> tuple[Any, dict]:
+    if time_column is None:
+        found = [n for n, t in df.schema.items() if isinstance(t, pl.Datetime)]
+        if len(found) != 1:
+            raise StorageError(
+                f"A polars DataFrame needs time_column= naming its datetime column "
+                f"(found {len(found)} datetime columns)."
+            )
+        time_column = found[0]
+    _need(time_column, df.columns)
+    if not isinstance(df.schema[time_column], pl.Datetime):
+        raise StorageError(f"Time column {time_column!r} isn't a datetime column.")
+    times = df[time_column]
+    if times.dtype.time_zone is not None:
+        times = times.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+    index = pd.DatetimeIndex(times.cast(pl.Datetime("us")).to_numpy())
+    columns = {}
+    for name in df.columns:
+        if name == time_column:
+            continue
+        column = df[name]
+        if column.dtype.is_numeric():
+            values = column.cast(pl.Float64).fill_null(np.nan).to_numpy()
+            columns[name] = (values, True)
+        else:
+            columns[name] = (column.to_list(), False)
+    return index.tz_localize("UTC").rename(None), columns
+
+
 def from_columns(
     timestamps: Sequence[datetime],
     columns: Mapping[str, Sequence[float | None]],
@@ -96,7 +197,9 @@ def from_columns(
     Raises:
         ValueError: If ``frame`` isn't ``"polars"`` or ``"pandas"``.
     """
-    if check_frame(frame) == "polars":
+    if frame not in ("polars", "pandas"):
+        raise ValueError(f"frame must be 'polars' or 'pandas', not {frame!r}.")
+    if frame == "polars":
         data = {TIME: pl.Series(TIME, list(timestamps), dtype=pl.Datetime("us", "UTC"))}
         data.update(
             {
@@ -182,11 +285,18 @@ def model_frame(data: Any, frame: FrameKind) -> Any:
 
     Args:
         data: The values, with datetime timestamps.
-        frame: ``"polars"`` or ``"pandas"``.
+        frame: ``"signal"``, ``"polars"`` or ``"pandas"``. A SignalFrame's
+            streams carry their Pyomo units, and are stamped at the ``start`` of
+            each time step, as flex-pse's results are.
     """
     by_key = {
         s.key: dict(zip([to_utc(t) for t in s.timestamps], s.values, strict=True))
         for s in data.timeseries()
     }
     timestamps, columns = align(by_key, list(by_key))
-    return from_columns(timestamps, columns, frame)
+    if check_frame(frame) != "signal":
+        return from_columns(timestamps, columns, frame)
+    units = {s.key: s.unit_pyomo for s in data.timeseries() if s.unit_pyomo}
+    return SignalFrame.from_frame(
+        from_columns(timestamps, columns, "pandas"), units=units, timestamp="start"
+    )

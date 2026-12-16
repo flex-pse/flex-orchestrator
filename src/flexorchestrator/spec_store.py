@@ -42,10 +42,11 @@ def write(
     backend.declare(ledger, SPEC_RECORD, role="input", kind="json")
     for name in files:
         backend.declare(ledger, name, role="input", kind="file")
+    values: dict[str, Any] = {SPEC_RECORD: record.model_dump(mode="json")}
+    for name, data in files.items():
+        values[name] = FileValue(name.rpartition("/")[2], data)
     with recording(backend, ledger, metadata) as run_id:
-        backend.record(run_id, SPEC_RECORD, record.model_dump(mode="json"))
-        for name, data in files.items():
-            backend.record(run_id, name, FileValue(name.rpartition("/")[2], data))
+        backend.record_many(run_id, values)
     return run_id
 
 

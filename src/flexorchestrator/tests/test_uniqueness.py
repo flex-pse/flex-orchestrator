@@ -72,7 +72,7 @@ def test_a_failed_replacement_keeps_the_old_result(orch):
 def test_replace_a_dataset(orch):
     orch.store_data("d", table(1.0))
     orch.store_data("d", table(2.0), replace=True)
-    assert orch.get_data("d")["x"].to_list() == [2.0] * 3
+    assert orch.get_data("d").stream("x").tolist() == [2.0] * 3
     assert len(live(orch, "data")) == 1
 
 
@@ -161,11 +161,19 @@ def test_delete_removes_every_run_of_a_tag(orch):
     orch.store_model_data("base", model(4.0))  # the tag is free again
 
 
-def test_delete_a_dataset(orch):
+def test_a_dataset_cant_be_deleted(orch):
     orch.store_data("d", table(1.0))
-    assert orch.delete("data", "d") == 1
-    with pytest.raises(TagNotFoundError):
-        orch.get_data("d")
+    with pytest.raises(StorageError, match="Can't delete dataset 'd'.*delete_study"):
+        orch.delete("data", "d")
+    orch.get_data("d")  # still there
+
+
+def test_a_replaced_dataset_keeps_its_units(orch):
+    orch.store_data("d", table(1.0), units={"x": "kW"})
+    orch.store_data("d", table(2.0), units={"x": "kW"}, replace=True)
+    with pytest.raises(StorageError, match="Column 'x' of dataset 'd'.*'kW', not 'W'"):
+        orch.store_data("d", table(3.0), units={"x": "W"}, replace=True)
+    orch.store_data("d2", table(3.0), units={"x": "W"})
 
 
 def test_delete_needs_a_known_kind(orch):
@@ -187,13 +195,18 @@ def test_delete_refuses_a_running_run(orch):
 def test_delete_study(orch):
     orch.store_model_data("base", model(1.0))
     orch.store_data("d", table(1.0))
-    orch.delete_study("s")
+    assert orch.delete_study("s") is True
     assert not any(orch.backend.has_study(n) for n in ("s", "s::runs", "s::data"))
     with pytest.raises(StudyNotFoundError, match="No study is selected"):
         _ = orch.study
     orch.create_study("s")  # the name is free again
-    with pytest.raises(StudyNotFoundError, match="no study 'nope'"):
-        orch.delete_study("nope")
+
+
+def test_deleting_a_study_that_never_existed_only_says_so(orch):
+    with pytest.warns(UserWarning, match="no study 'nope'; nothing was deleted"):
+        assert orch.delete_study("nope") is False
+    assert orch.study == "s"  # the selection is untouched
+    assert orch.backend.has_study("s")
 
 
 def test_delete_study_keeps_the_selection_of_another(orch):

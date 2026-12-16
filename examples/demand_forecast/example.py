@@ -72,9 +72,10 @@ def faulty_meter(true: pd.DataFrame, seed: int = 4) -> pd.DataFrame:
     return raw.drop(raw.index[outages])
 
 
-def forecast_rows(signal: fs.SignalFrame) -> pd.DataFrame:
+def forecast_rows(signal: fs.SignalFrame) -> fs.SignalFrame:
     """The rows a forecast step wrote (flagged ``FORECAST``)."""
-    return signal.values[signal.has_flag(fs.Flag.FORECAST)["demand"]]
+    ahead = signal.has_flag(fs.Flag.FORECAST)["demand"]
+    return signal.evolve(values=signal.values[ahead], flags=signal.flags[ahead])
 
 
 if __name__ == "__main__":
@@ -86,17 +87,22 @@ if __name__ == "__main__":
         orch.store_model_spec(
             "town_supply", json.loads(Path("flowsheet.json").read_text())
         )
-        orch.store_data("demand_meter", faulty_meter(true), units=UNITS)
+        # The raw readings go to the general store, as a meter's driver would
+        # write them: the stream "demand" of the source "town_meter".
+        orch.store_streams(
+            "town_meter", faulty_meter(true), UNITS, labels={"demand": "Town demand"}
+        )
 
-        # Clean: read the stored meter, run the pipeline, store the result.
-        meter = orch.get_data("demand_meter", frame="pandas")
-        cleaned = fs.run("clean.json", (meter, UNITS), write_outputs=False)
+        # Clean: read the stream back (a SignalFrame), run the pipeline, and
+        # store the result as a dataset, with its flags and the pipeline's history.
+        meter = orch.get_data(source="town_meter", streams=["demand"])
+        cleaned = fs.run("clean.json", meter, write_outputs=False)
         flags = cleaned.report["result"]["streams"]["demand"]["flags"]
         print(f"cleaned ({cleaned.spec_hash[:12]}): {flags}")
-        orch.store_data("demand_clean", cleaned.data, units=UNITS)
+        orch.store_data("demand_clean", cleaned.signal)
 
         # Forecast: score it on the past, then forecast the next two days.
-        history = (orch.get_data("demand_clean", frame="pandas"), UNITS)
+        history = orch.get_data("demand_clean")
         yesterday = fs.forecast.SeasonalNaive(
             "demand", horizon="2D", season="1D", name="yesterday"
         )
@@ -107,12 +113,12 @@ if __name__ == "__main__":
             print(f"backtest {method}: rmse {rmse:.2f} m^3/hr, skill {skill:.2f}")
         forecast = forecast_rows(fs.run("forecast.json", history).signal)
         print(f"forecast: {len(forecast)} hours from {forecast.index[0]}")
-        orch.store_data("demand_forecast", forecast, units=UNITS)
+        orch.store_data("demand_forecast", forecast)
 
         # What the plan is compared with: no forecast, and hindsight.
         actual = true.loc[forecast.index]
         flat = actual.copy()
-        flat["demand"] = float(history[0]["demand"].iloc[-7 * 24 :].mean())
+        flat["demand"] = float(history.stream("demand").iloc[-7 * 24 :].mean())
         orch.store_data("demand_flat", flat, units=UNITS)
         orch.store_data("demand_actual", actual, units=UNITS)
 

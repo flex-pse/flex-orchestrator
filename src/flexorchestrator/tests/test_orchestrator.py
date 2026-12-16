@@ -451,7 +451,9 @@ def test_result_handles(memory_orch, demo_model):
     pdf = a.to_pandas(units={POWER: "W"})
     assert isinstance(pdf, pd.DataFrame) and str(pdf.index.tz) == "UTC"
     assert pdf[POWER].tolist() == pytest.approx([v * 1000 for v in exported.values])
-    assert isinstance(a.to_frame(), pl.DataFrame)  # the orchestrator's default
+    signal = a.to_frame()  # the orchestrator's default: a SignalFrame
+    assert signal.stream(POWER).tolist() == exported.values
+    assert signal.units[POWER] == "kW" and signal.meta[POWER].timestamp == "start"
     assert a.scalars() == {"demo.pump.energy_intensity": 0.5}
     assert a.units[POWER] == "kW"
     assert a.outcome == OK

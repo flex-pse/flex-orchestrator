@@ -60,9 +60,9 @@ def write(
             backend.declare(ledger, FIT_SERIES, role="output", kind="table")
         run_metadata = {**orch._metadata(tag, FIT_KIND), **metadata}
         with recording(backend, ledger, run_metadata) as run_id:
-            for label in LABELS:
-                if label in records:
-                    backend.record(run_id, label, records[label])
+            backend.record_many(
+                run_id, {label: records[label] for label in LABELS if label in records}
+            )
         return _Written(run_id)
 
     return orch._guarded(FIT_KIND, tag, replace, store).run_id

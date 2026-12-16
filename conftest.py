@@ -7,16 +7,49 @@ unit tests can't invoke a solver or open a network connection.
 
 import copy
 import importlib.util
+import os
+import shutil
+import tempfile
+import uuid
+from pathlib import Path
 
 import pytest
 
-TIER_MARKERS = {"unit", "component", "integration", "benchmark"}
-BACKEND_TIERS = {"memory": "unit", "files": "unit", "acquirium": "component"}
+TIER_MARKERS = {"unit", "component", "integration", "benchmark", "postgres"}
+BACKEND_TIERS = {
+    "memory": "unit",
+    "files": "unit",
+    "postgres": "postgres",
+    "acquirium": "component",
+}
 
 HAS_FLEXPSE = importlib.util.find_spec("flexops") is not None
 
+# One test server per pytest run, shared by its xdist workers: the main process
+# names the run before the workers start (they inherit the environment), the
+# first test that needs the server starts it under a file lock, and the main
+# process removes it, volume and all, when the run ends.
+_PG_RUN = "FLEXORCH_PG_TEST_RUN"
+
+
+def _pg_state() -> Path:
+    return Path(tempfile.gettempdir()) / f"flexorch-pg-test-{os.environ[_PG_RUN]}"
+
+
+def pytest_unconfigure(config):
+    if hasattr(config, "workerinput") or _PG_RUN not in os.environ:
+        return
+    state = _pg_state()
+    if (state / "started").exists():
+        from flexorchestrator import pg_service
+
+        pg_service.delete((state / "started").read_text(encoding="utf-8"))
+    shutil.rmtree(state, ignore_errors=True)
+
 
 def pytest_configure(config):
+    if not hasattr(config, "workerinput"):
+        os.environ.setdefault(_PG_RUN, uuid.uuid4().hex[:12])
     # Importing idaes creates ~/.idaes (and its bin/ and testing/ folders) by
     # checking that each is missing and then calling mkdir. With pytest-xdist,
     # the workers import it at the same time on a fresh machine (CI), and the
@@ -170,6 +203,61 @@ def acquirium_local(acquirium_dir):
     aq.shutdown()
 
 
+@pytest.fixture(scope="session")
+def postgres_url():
+    """A Postgres server for the run: ``FLEXORCH_TEST_PG``, or one started here.
+
+    Without ``FLEXORCH_TEST_PG`` it starts a throwaway TimescaleDB server with
+    Docker Compose (``FLEXORCH_TEST_PG_IMAGE=postgres:17`` for plain
+    Postgres), on a free port of 127.0.0.1 with no password, and removes it
+    when the run ends. Without Docker the Postgres tests are skipped.
+    """
+    if os.environ.get("FLEXORCH_TEST_PG"):
+        return os.environ["FLEXORCH_TEST_PG"]
+    pytest.importorskip("psycopg_pool")
+    from filelock import FileLock
+
+    from flexorchestrator import pg_service
+    from flexorchestrator.errors import StorageError
+
+    state = _pg_state()
+    state.mkdir(parents=True, exist_ok=True)
+    with FileLock(state / "lock"):
+        if (state / "skip").exists():
+            pytest.skip((state / "skip").read_text(encoding="utf-8"))
+        if not (state / "url").exists():
+            name = f"test-{os.environ[_PG_RUN]}"
+            (state / "started").write_text(name, encoding="utf-8")
+            try:
+                server = pg_service.start(
+                    name,
+                    port=0,
+                    trust=True,
+                    image=os.environ.get("FLEXORCH_TEST_PG_IMAGE") or None,
+                )
+            except StorageError as exc:
+                (state / "skip").write_text(f"no Postgres server: {exc}", "utf-8")
+                pytest.skip(f"no Postgres server: {exc}")
+            (state / "url").write_text(server.url, encoding="utf-8")
+        return (state / "url").read_text(encoding="utf-8")
+
+
+def _postgres_backend(request):
+    from flexorchestrator.backend.postgres import PostgresBackend
+    from flexorchestrator.connection import DBCredentials
+
+    url = request.getfixturevalue("postgres_url")
+    # Each test has a schema of its own, dropped afterwards.
+    backend = PostgresBackend(
+        url,
+        schema=f"t_{uuid.uuid4().hex[:12]}",
+        credentials=None if os.environ.get("FLEXORCH_TEST_PG") else DBCredentials(),
+        pool_size=2,
+    )
+    request.addfinalizer(backend.drop_schema)
+    return backend
+
+
 def _make_backend(request, kind):
     if kind == "memory":
         return request.getfixturevalue("memory_backend")
@@ -177,6 +265,8 @@ def _make_backend(request, kind):
         from flexorchestrator.backend import FileBackend
 
         return FileBackend(request.getfixturevalue("tmp_path_factory").mktemp("files"))
+    if kind == "postgres":
+        return _postgres_backend(request)
     from flexorchestrator.backend import AcquiriumBackend
 
     return AcquiriumBackend(request.getfixturevalue("acquirium_local"))
@@ -186,23 +276,24 @@ def _make_backend(request, kind):
     params=[
         pytest.param("memory", marks=pytest.mark.unit),
         pytest.param("files", marks=pytest.mark.unit),
+        pytest.param("postgres", marks=pytest.mark.postgres),
         pytest.param("acquirium", marks=pytest.mark.component),
     ]
 )
 def backend(request):
-    """Each backend in turn: memory and files (unit tier), Acquirium (component)."""
+    """Each backend in turn: memory, files (unit), Postgres, Acquirium (component)."""
     return _make_backend(request, request.param)
 
 
 def pytest_generate_tests(metafunc):
-    """``orch_backend`` is memory and files; ``on_acquirium`` adds Acquirium.
+    """``orch_backend`` is memory, files and Postgres; ``on_acquirium`` adds Acquirium.
 
     A test with no tier marker of its own gets one per backend: unit for
-    memory and files, component for Acquirium.
+    memory and files, postgres for Postgres, component for Acquirium.
     """
     if "orch_backend" not in metafunc.fixturenames:
         return
-    kinds = ["memory", "files"]
+    kinds = ["memory", "files", "postgres"]
     if metafunc.definition.get_closest_marker("on_acquirium"):
         kinds.append("acquirium")
     tiered = TIER_MARKERS & {m.name for m in metafunc.definition.iter_markers()}

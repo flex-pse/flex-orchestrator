@@ -9,7 +9,7 @@ from importlib.metadata import version
 
 import pytest
 
-from flexorchestrator.errors import TagExistsError
+from flexorchestrator.errors import StorageError, TagExistsError
 from flexorchestrator.export import ModelData, export_model_data
 from flexorchestrator.hooks import DEFAULT_HOOKS, SolveOutcome
 from flexorchestrator.orchestrator import Orchestrator
@@ -125,7 +125,48 @@ def test_dataset_round_trip(orch):
         None if v != v else v for v in expected
     ]
     one = orch.get_data(column="flow_in_feed")
-    assert one["flow_in_feed"].to_list() == df["flow_in_feed"].tolist()
+    assert one.stream("flow_in_feed").tolist() == df["flow_in_feed"].tolist()
+
+
+def test_a_replaced_dataset_keeps_its_units(orch):
+    import warnings
+
+    import pandas as pd
+
+    stamps = pd.date_range("2025-01-01", periods=3, freq="h", tz="UTC")
+    df = pd.DataFrame({"biogas": [1.0, 2.0, 3.0]}, index=stamps)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the memory backend can't verify units
+        orch.store_data("digester", df, units={"biogas": "m^3/hr"})
+        orch.store_data("digester", df * 2, units={"biogas": "m^3/hr"}, replace=True)
+        with pytest.raises(StorageError, match="Column 'biogas' of dataset"):
+            orch.store_data("digester", df, units={"biogas": "m^3/day"}, replace=True)
+        with pytest.raises(StorageError, match="Can't delete dataset 'digester'"):
+            orch.delete("data", "digester")
+    assert orch.get_data("digester", frame="pandas")["biogas"].tolist() == [2, 4, 6]
+
+
+def test_a_signal_frame_round_trips(orch):
+    import warnings
+
+    import flexsignal as fs
+    import numpy as np
+    import pandas as pd
+
+    index = pd.date_range("2025-01-01", periods=12, freq="h", tz="UTC")
+    raw = pd.DataFrame({"biogas": np.arange(12.0), "feed": np.arange(12.0)}, index)
+    raw.iloc[2, 0] = 99.0
+    raw.iloc[6, :] = np.nan
+    meter = fs.SignalFrame.from_frame(
+        raw, units={"biogas": "m^3/hr"}, meta={"feed": {"source": "FT-1"}}
+    )
+    clean = fs.run(fs.Pipeline([fs.clean.Range("biogas", max=50.0)]).spec, meter)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the memory backend can't verify units
+        orch.store_data("digester_clean", clean.signal)
+    back = orch.get_data("digester_clean")
+    assert back.equals(clean.signal) and back.history == clean.signal.history
+    assert back.describe_flags("biogas", index[2]) == ["OUT_OF_RANGE"]
 
 
 @pytest.mark.component

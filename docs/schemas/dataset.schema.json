@@ -2,9 +2,24 @@
   "$defs": {
     "DatasetColumn": {
       "additionalProperties": false,
-      "description": "One column of a dataset file.\n\nAttributes:\n    unit: The unit as the user wrote it.\n    qudt_unit: Its QUDT key, if one was found.\n    values: One per ``time_index`` entry; ``null`` where missing.",
+      "description": "One column of a dataset file.\n\nAttributes:\n    unit: Its QUDT key, if one was found.\n    source_unit: The unit as the user wrote it.\n    values: One per ``time_index`` entry; ``null`` where missing.\n    flags: flex-signal's quality-flag bits, one per ``time_index``\n        entry, for a column with any flag set; ``None`` for one with no\n        gaps and no flags. The column's stream metadata and the dataset's\n        history are in the file's ``manifest[\"signal\"]``.",
       "properties": {
-        "qudt_unit": {
+        "flags": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flags"
+        },
+        "source_unit": {
           "anyOf": [
             {
               "type": "string"
@@ -14,7 +29,7 @@
             }
           ],
           "default": null,
-          "title": "Qudt Unit"
+          "title": "Source Unit"
         },
         "unit": {
           "anyOf": [

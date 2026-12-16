@@ -22,16 +22,35 @@ idaes get-extensions                       # IPOPT, if you need it
 ```
 
 Parallel execution needs Ray (the `ray` extra): `pip install -e ".[ray]"`.
+The Postgres backend needs the `postgres` extra (psycopg): `pip install -e ".[postgres]"`.
 
 ## Connecting
 
-`Orchestrator()` connects to one Acquirium. The arguments pick the mode:
+`Orchestrator()` works on one store. The arguments pick it:
 
-| Mode | Arguments | Notes |
+| Store | Arguments | Notes |
 | --- | --- | --- |
-| local | `data_dir=".flexorch"` (the default) | A managed Acquirium with DuckDB. No credentials. |
-| Postgres | `db="postgresql://user@host/db"`, `data_dir=...` | The login comes from `FLEXORCH_DB_PASSWORD_FILE`, `FLEXORCH_DB_USER` / `FLEXORCH_DB_PASSWORD`, or libpq (`PGPASSWORD`, `~/.pgpass`). It never comes from code. |
-| remote | `acquirium_url="http://acquirium:8000"` | A running Acquirium that holds its own database secret. `FLEXORCH_ACQUIRIUM_URL` picks this mode for the whole process, so a container needs no code to find its Acquirium; while it's set, passing another store raises. |
+| files | none (the default) | A folder on disk, `.flexorch/files`. No server. |
+| Postgres | `postgres="postgresql://flexorch@127.0.0.1/flexorch"` | Our own Postgres (TimescaleDB) backend: fast, shared, made for data that keeps arriving. Needs the `postgres` extra. `FLEXORCH_POSTGRES_URL` picks it for the whole process. |
+| local Acquirium | `data_dir=".flexorch"` | A managed Acquirium with DuckDB. No credentials. |
+| Acquirium on Postgres | `db="postgresql://user@host/db"`, `data_dir=...` | A managed Acquirium whose timeseries live in Postgres. |
+| remote Acquirium | `acquirium_url="http://acquirium:8000"` | A running Acquirium that holds its own database secret. `FLEXORCH_ACQUIRIUM_URL` picks this mode for the whole process, so a container needs no code to find its Acquirium; while it's set, passing another store raises. |
+
+A Postgres login comes from `FLEXORCH_DB_PASSWORD_FILE`, `FLEXORCH_DB_USER` /
+`FLEXORCH_DB_PASSWORD`, or libpq (`PGPASSWORD`, `~/.pgpass`). It never comes
+from code.
+
+### A local Postgres
+
+`flex-orch postgres` runs a TimescaleDB server with Docker Compose. Its data
+stays in a Docker volume:
+
+```
+flex-orch postgres start      # a new server's password comes from PGPASSWORD etc.
+flex-orch postgres status     # prints the URL to connect with
+flex-orch postgres stop       # keeps the data
+flex-orch postgres delete --yes
+```
 
 ### A long-lived Acquirium
 
@@ -50,9 +69,10 @@ leaves it running. `--config` serves your own `acquirium.toml`, drivers and
 all. Set `FLEXORCH_START_ACQUIRIUM=0` to make scripts fail instead of starting
 a short-lived one when it isn't running.
 
-### Without Acquirium
+### A folder on disk
 
-To keep studies in a folder on disk, with no server, pass a `FileBackend`:
+With no arguments, studies go in `.flexorch/files`. To use another folder,
+pass a `FileBackend`:
 
 ```python
 from flexorchestrator import Orchestrator

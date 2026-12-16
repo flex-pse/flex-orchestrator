@@ -33,8 +33,8 @@ from flexorchestrator.errors import SpecError
 ASSET_DIR = "assets"
 """str: The directory part of every stored asset name."""
 
-# The file suffixes flex-pse reads as files; anything else in a tariff or
-# events source is a historian tag, not a path.
+# The file suffixes flex-pse reads as files; anything else in a tariff source
+# is a utility or tariff name, not a path.
 _FLEXPSE_FILE_SUFFIXES = (".json", ".csv")
 
 
@@ -95,8 +95,9 @@ def flexpse_assets(spec: Mapping[str, Any]) -> dict[str, str]:
     """Find the files a flex-pse flowsheet references.
 
     These are each costing element's ``tariff_source`` (a path, a list, or a
-    ``{name: path}`` mapping) and ``dr.events_source``, where they end in
-    ``.json`` or ``.csv``, plus every ``{"$source": path}`` value anywhere.
+    ``{name: path}`` mapping) where it ends in ``.json`` or ``.csv``, plus every
+    ``"$source": path`` anywhere, such as a demand-response program's file.
+    A tariff written inline (``{"tariff_data": [...]}``) is not a file.
 
     Returns:
         ``{JSON pointer: path}``.
@@ -111,9 +112,6 @@ def flexpse_assets(spec: Mapping[str, Any]) -> dict[str, str]:
         if not isinstance(element, Mapping) or element.get("kind") != "costing":
             continue
         _sources(found, f"/elements/{i}/tariff_source", element.get("tariff_source"))
-        dr = element.get("dr")
-        if isinstance(dr, Mapping):
-            _sources(found, f"/elements/{i}/dr/events_source", dr.get("events_source"))
     _source_refs(found, "", spec)
     return found
 
@@ -122,8 +120,8 @@ def flexpse_design_assets(spec: Mapping[str, Any]) -> dict[str, str]:
     """Find the files a flex-pse design study references.
 
     These are the files of its ``base`` flowsheet (:func:`flexpse_assets`), plus
-    those its ``changes`` bring: ``{"$source": path}`` values anywhere, and a
-    costing element's ``tariff_source`` and ``dr.events_source``.
+    those its ``changes`` bring: ``"$source": path`` anywhere, and a costing
+    element's ``tariff_source``.
 
     Returns:
         ``{JSON pointer: path}``.
@@ -141,9 +139,6 @@ def flexpse_design_assets(spec: Mapping[str, Any]) -> dict[str, str]:
         pointer = f"/changes/{i}/values"
         if change.get("element") in costing:
             _sources(found, f"{pointer}/tariff_source", values.get("tariff_source"))
-            dr = values.get("dr")
-            if isinstance(dr, Mapping):
-                _sources(found, f"{pointer}/dr/events_source", dr.get("events_source"))
         _source_refs(found, pointer, values)
     return found
 
@@ -330,18 +325,21 @@ def _sources(found: dict[str, str], pointer: str, source: Any) -> None:
     elif isinstance(source, list):
         for i, item in enumerate(source):
             _sources(found, f"{pointer}/{i}", item)
-    elif isinstance(source, Mapping):
+    elif isinstance(source, Mapping) and "tariff_data" not in source:
+        # {"tariff_data": [...]} is a tariff written inline, not a file.
         for key, item in source.items():
             _sources(found, f"{pointer}/{_escape(str(key))}", item)
 
 
 def _source_refs(found: dict[str, str], pointer: str, value: Any) -> None:
     if isinstance(value, Mapping):
-        if set(value) == {"$source"} and isinstance(value["$source"], str):
-            found[f"{pointer}/{_escape('$source')}"] = value["$source"]
-            return
+        # A "$source" can sit beside other fields (a DR program split between a
+        # file and the spec), so the walk goes on into its siblings.
         for key, item in value.items():
-            _source_refs(found, f"{pointer}/{_escape(str(key))}", item)
+            if key == "$source" and isinstance(item, str):
+                found[f"{pointer}/{_escape('$source')}"] = item
+            else:
+                _source_refs(found, f"{pointer}/{_escape(str(key))}", item)
     elif isinstance(value, list):
         for i, item in enumerate(value):
             _source_refs(found, f"{pointer}/{i}", item)

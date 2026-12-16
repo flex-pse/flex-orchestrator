@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from flexsignal import Flag, SignalFrame
 from pydantic import ValidationError
 
 from flexorchestrator.archive.export import CHECKSUMS, MANIFEST_FILE, SPEC_DIRS
@@ -269,13 +270,31 @@ def _spec(orch: Any, folder: Path, file: SpecFile, report: ImportReport) -> str:
 
 
 def _dataset(orch: Any, file: DatasetFile) -> str:
-    frame = pd.DataFrame(
-        {name: pd.array(c.values, dtype="float64") for name, c in file.columns.items()},
-        index=pd.DatetimeIndex(
-            [datetime.fromisoformat(t) for t in file.time_index], name="time"
-        ),
+    index = pd.DatetimeIndex(
+        [datetime.fromisoformat(t) for t in file.time_index], name="time"
     )
-    units = {name: c.unit for name, c in file.columns.items() if c.unit is not None}
+    values = pd.DataFrame(
+        {name: pd.array(c.values, dtype="float64") for name, c in file.columns.items()},
+        index=index,
+    )
+    flags = values.isna().astype("uint16") * int(Flag.MISSING)
+    for name, column in file.columns.items():
+        if column.flags is not None:
+            flags[name] = column.flags
+    signal = file.manifest.get("signal") or {}
+    streams = signal.get("streams", {})
+    # The unit as written goes back in; the store finds its QUDT key again.
+    units = {
+        name: c.source_unit or c.unit
+        for name, c in file.columns.items()
+        if (c.source_unit or c.unit) is not None
+    }
+    frame = SignalFrame(
+        values,
+        flags,
+        {name: streams[name] for name in file.columns if name in streams},
+        signal.get("history", ()),
+    )
     return orch.store_data(file.name, frame, units=units).run_id
 
 

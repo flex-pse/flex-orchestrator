@@ -12,10 +12,12 @@ learned from the town's meter, which has faults.
 clean the data and forecast it, and the orchestrator to store each step and
 run the plans:
 
-1. Store a month of synthetic meter data (`demand_meter`): hourly readings,
+1. Store a month of synthetic meter data in the general store, as the stream
+   `demand` of the source `town_meter` (`store_streams`): hourly readings,
    stamped at each hour's end, with spikes, dropouts that read −1, a reading
    stuck for ten hours, and two outages.
-2. Clean it with the pipeline in `clean.json` (`flexsignal.run`): `range`,
+2. Read it back as a SignalFrame (`get_data(source="town_meter",
+   streams=["demand"])`) and clean it with the pipeline in `clean.json` (`flexsignal.run`): `range`,
    `stuck` and `rate_of_change` flag the faults, `align` puts the readings on
    an hourly grid, and `interpolate` and `kalman` fill the gaps. Store the
    result as `demand_clean`.

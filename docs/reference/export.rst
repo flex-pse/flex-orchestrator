@@ -14,6 +14,8 @@ Model data export
 
 .. autodata:: flexorchestrator.export.units.Resolver
 
+.. autofunction:: flexorchestrator.export.units.stored_unit
+
 Tables
 ------
 

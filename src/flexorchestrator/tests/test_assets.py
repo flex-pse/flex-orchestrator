@@ -18,28 +18,46 @@ from flexorchestrator.specs import SpecRecord, record_hash, spec_hash
 
 pytestmark = pytest.mark.unit
 
-FLOWSHEET = "flex-pse.flowsheet/0.1.1"
+FLOWSHEET = "flex-pse.flowsheet/0.2.1"
 
 
 def costing(**fields):
-    return {"schema_version": "0.1.1", "elements": [{"kind": "costing", **fields}]}
+    return {"schema_version": "0.2.1", "elements": [{"kind": "costing", **fields}]}
 
 
 def test_flexpse_tariff_sources_of_every_shape():
     spec = costing(
-        tariff_source={"electric": "e.csv", "gas": ["g1.json", "PG&E-tag"]},
-        dr={"events_source": "events.csv"},
+        tariff_source={
+            "electric": "e.csv",
+            "gas": ["g1.json", "PG&E-tag"],
+            "water": {"tariff_data": [{"name": "looks like a path.csv"}]},
+        },
     )
     assert flexpse_assets(spec) == {
         "/elements/0/tariff_source/electric": "e.csv",
         "/elements/0/tariff_source/gas/0": "g1.json",
-        "/elements/0/dr/events_source": "events.csv",
+    }
+
+
+def test_flexpse_demand_response_files():
+    # flex-pse 0.4.1: a DR program names its file with "$source", alone or with
+    # the rest of the program beside it, and its meter history can too.
+    spec = costing(
+        dr={
+            "$source": "dr.json",
+            "historical_power": {"values": {"$source": "meter.csv"}},
+            "baseline": {"method": "similar_days"},
+        }
+    )
+    assert flexpse_assets(spec) == {
+        "/elements/0/dr/$source": "dr.json",
+        "/elements/0/dr/historical_power/values/$source": "meter.csv",
     }
 
 
 def test_flexpse_source_refs_anywhere():
     spec = {
-        "schema_version": "0.1.1",
+        "schema_version": "0.2.1",
         "elements": [
             {
                 "kind": "costing",

@@ -12,14 +12,18 @@
     flex-orch [CONNECTION] verify [--study S ...] [--samples N] [--against FILE]
     flex-orch [--data-dir D] acquirium start [--config TOML] [--port P]
     flex-orch [--data-dir D] acquirium status | stop
+    flex-orch postgres start [--name N] [--port P] [--listen ADDR] [--image I]
+    flex-orch postgres status | stop [--name N]
+    flex-orch postgres delete [--name N] --yes
 
-``CONNECTION`` picks the store as ``Orchestrator()`` does:
-``--data-dir`` (local, the default ``.flexorch``), ``--db`` with
-``--data-dir`` (Postgres; the login comes from ``FLEXORCH_DB_*`` or libpq,
-never the command line), or ``--acquirium-url``. ``--files DIR`` uses a
-folder on disk instead, with no Acquirium
-(:class:`~flexorchestrator.backend.FileBackend`). ``--plugin NAME`` loads an
-installed plugin on top of those in ``FLEXORCH_PLUGINS``.
+``CONNECTION`` picks the store as ``Orchestrator()`` does: with none, a folder
+on disk, ``.flexorch/files``; ``--files DIR`` names another
+(:class:`~flexorchestrator.backend.FileBackend`). ``--postgres URL`` is the
+Postgres backend. ``--data-dir`` is a managed local Acquirium, ``--db`` with
+``--data-dir`` one on Postgres, ``--acquirium-url`` a running one. A Postgres
+login comes from ``FLEXORCH_DB_*`` or libpq, never the command line.
+``--plugin NAME`` loads an installed plugin on top of those in
+``FLEXORCH_PLUGINS``.
 
 ``cmd`` builds its options from the command's params model: ``--field-name``
 per field, numbers and strings as typed, lists as several values, booleans as
@@ -35,6 +39,12 @@ the store has a problem.
 ``acquirium.toml`` with its drivers), which outlives every script; while it
 runs, everything that opens that data dir attaches to it
 (:mod:`flexorchestrator.service`). ``status`` and ``stop`` find it there.
+
+``postgres start`` runs a local Postgres (TimescaleDB) with Docker Compose for
+the Postgres backend and prints how to connect (:mod:`flexorchestrator.pg_service`).
+A new server's password comes from ``PGPASSWORD``, ``FLEXORCH_DB_PASSWORD``
+(``_FILE``) or ``~/.pgpass``, never a flag. ``stop`` keeps its data;
+``delete --yes`` removes it.
 """
 
 import argparse
@@ -55,10 +65,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args, rest = parser.parse_known_args(argv)
     if args.action != "cmd" and rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
-    if args.files and args.data_dir:
-        parser.error("--files is the store itself; it takes no --data-dir")
+    if (args.files or args.postgres) and args.data_dir:
+        parser.error("--files and --postgres name the store; they take no --data-dir")
     if args.action == "acquirium":
         return _acquirium(args)
+    if args.action == "postgres":
+        return _postgres(args)
     try:
         with _orchestrator(args) as orch:
             result = _run(orch, args, rest)
@@ -79,10 +91,13 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--db", help="Postgres URL without a password, with --data-dir (mode 2)"
     )
-    mode.add_argument("--files", metavar="DIR", help="a folder on disk, no Acquirium")
-    parser.add_argument(
-        "--data-dir", help="the managed Acquirium's folder (default .flexorch)"
+    mode.add_argument(
+        "--files", metavar="DIR", help="a folder on disk (default .flexorch/files)"
     )
+    mode.add_argument(
+        "--postgres", metavar="URL", help="the Postgres backend: a URL, no password"
+    )
+    parser.add_argument("--data-dir", help="a managed local Acquirium's folder")
     parser.add_argument(
         "--plugin",
         action="append",
@@ -142,6 +157,21 @@ def _parser() -> argparse.ArgumentParser:
     service.add_argument("service_action", choices=["start", "status", "stop"])
     service.add_argument("--config", help="your acquirium.toml (start only)")
     service.add_argument("--port", type=int, help="its port (start; free if unset)")
+
+    pg = actions.add_parser(
+        "postgres",
+        help="a local Postgres for the Postgres backend: start, status, stop, delete",
+    )
+    pg.add_argument("pg_action", choices=["start", "status", "stop", "delete"])
+    pg.add_argument("--name", default="default", help="which server (default)")
+    pg.add_argument("--port", type=int, help="host port (start; 5432 or a free one)")
+    pg.add_argument(
+        "--listen",
+        default="127.0.0.1",
+        help="host address to publish on (start; 0.0.0.0 opens it to the network)",
+    )
+    pg.add_argument("--image", help="another image (start), e.g. postgres:17")
+    pg.add_argument("--yes", action="store_true", help="delete: yes, remove its data")
     return parser
 
 
@@ -150,7 +180,7 @@ def _acquirium(args: argparse.Namespace) -> int:
 
     from flexorchestrator import service
 
-    if args.db or args.acquirium_url or args.files:
+    if args.db or args.acquirium_url or args.files or args.postgres:
         print(
             "flex-orch: acquirium takes --data-dir (or --config) only", file=sys.stderr
         )
@@ -172,6 +202,43 @@ def _acquirium(args: argparse.Namespace) -> int:
     return 0
 
 
+def _postgres(args: argparse.Namespace) -> int:
+    import dataclasses
+
+    from flexorchestrator import pg_service
+
+    if args.db or args.acquirium_url or args.files or args.postgres or args.data_dir:
+        print("flex-orch: postgres takes its own options only", file=sys.stderr)
+        return 1
+    try:
+        if args.pg_action == "start":
+            found: Any = pg_service.start(
+                args.name, port=args.port, listen=args.listen, image=args.image
+            )
+        elif args.pg_action == "stop":
+            found = pg_service.stop(args.name)
+        elif args.pg_action == "delete":
+            server = pg_service.status(args.name)
+            if not args.yes:
+                print(
+                    f"flex-orch: delete removes Postgres server {args.name!r} and "
+                    f"its volume {server.volume!r}, with every store in it. Run "
+                    "it again with --yes.",
+                    file=sys.stderr,
+                )
+                return 1
+            found = {"deleted": pg_service.delete(args.name), "volume": server.volume}
+        else:
+            found = pg_service.status(args.name)
+    except FlexOrchestratorError as exc:
+        print(f"flex-orch: {exc}", file=sys.stderr)
+        return 1
+    if dataclasses.is_dataclass(found):
+        found = dataclasses.asdict(found)
+    print(json.dumps(found, indent=2))
+    return 0
+
+
 def _orchestrator(args: argparse.Namespace) -> Any:
     from flexorchestrator.ext import create_orchestrator
 
@@ -180,6 +247,7 @@ def _orchestrator(args: argparse.Namespace) -> Any:
 
         return create_orchestrator(FileBackend(args.files), plugins=args.plugin)
     return create_orchestrator(
+        postgres=args.postgres,
         data_dir=args.data_dir,
         db=args.db,
         acquirium_url=args.acquirium_url,

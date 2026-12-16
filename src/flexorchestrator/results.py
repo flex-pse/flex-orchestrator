@@ -358,10 +358,9 @@ def declare(backend: StorageBackend, study: str, writes: Sequence[_Write]) -> No
         )
 
 
-def record(backend: StorageBackend, run_id: str, writes: Sequence[_Write]) -> None:
-    """Record the prepared native values in a running run."""
-    for write in writes:
-        backend.record(run_id, write.series.key, write.value)
+def values(writes: Sequence[_Write]) -> dict[str, Any]:
+    """The prepared native values, ``{label: value}``, to record in a run."""
+    return {write.series.key: write.value for write in writes}
 
 
 def _factor(series: ExportedSeries, declared_unit: str | None) -> float:

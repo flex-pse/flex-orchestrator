@@ -422,3 +422,26 @@ def test_a_locked_export_folder_is_renamed_once_let_go(study, tmp_path, monkeypa
     study.export_study(tmp_path / "e")
     assert len(calls) == 3
     assert (tmp_path / "e" / CHECKSUMS).is_file()
+
+
+def test_a_signal_frame_keeps_its_flags_through_an_archive(orch, tmp_path):
+    import flexsignal as fs
+
+    index = pd.date_range("2025-06-01", periods=12, freq="h", tz="UTC")
+    raw = pd.DataFrame(
+        {"q": np.linspace(10, 20, 12), "p": np.linspace(1, 2, 12)}, index
+    )
+    raw.iloc[2, 0] = 99.0
+    raw.iloc[5, :] = np.nan
+    meter = fs.SignalFrame.from_frame(
+        raw, units={"q": "m^3/hr", "p": "kW"}, meta={"q": {"source": "FT-1"}}
+    )
+    clean = fs.run(fs.Pipeline([fs.clean.Range("q", max=50.0)]).spec, meter).signal
+    orch.store_data("clean", clean)
+    folder = orch.export_study(tmp_path / "a", parts=["data"]).path
+    exported = read_json(folder / "data/clean.json")
+    assert exported["columns"]["q"]["flags"][2] == int(fs.Flag.OUT_OF_RANGE)
+    assert exported["manifest"]["signal"]["history"] == list(clean.history)
+    orch.import_study(folder, name=orch.study + "-copy")
+    back = orch.get_data("clean")
+    assert back.equals(clean) and back.history == clean.history

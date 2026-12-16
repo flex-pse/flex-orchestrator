@@ -389,6 +389,44 @@ def pyomo_unit_of(text: str | None) -> str | None:
     return qudt_to_pyomo(text) or (text if _parse(text) is not None else None)
 
 
+def stored_unit(unit: str | None, source_unit: str | None) -> str | None:
+    """Return the unit of stored values, from the two ways a unit is stored.
+
+    Every stored unit keeps ``source_unit``, the text it was given as, and
+    ``unit``, its QUDT key when it has one. The values are in ``unit``: a
+    store can convert a stream's values into its property's unit. So:
+
+    1. ``source_unit``, when it reads as a Pyomo unit and is the same unit as
+       ``unit`` (or there's no ``unit``): the text as it was written;
+    2. ``unit`` as a Pyomo unit;
+    3. ``source_unit`` as it is, for a unit neither QUDT nor pint knows.
+
+    Example:
+        >>> stored_unit("M3-PER-HR", "m^3/hr"), stored_unit("M3-PER-DAY", "m3/day")
+        ('m^3/hr', 'meter**3/day')
+        >>> stored_unit(None, "furlong/fortnight"), stored_unit(None, "widgets")
+        ('furlong/fortnight', 'widgets')
+    """
+    text = pyomo_unit_of(source_unit) if source_unit else None
+    keyed = pyomo_unit_of(unit) if unit else None
+    if text is not None and (keyed is None or _same_unit(text, keyed)):
+        return text
+    return keyed or source_unit or None
+
+
+def _same_unit(a: str, b: str) -> bool:
+    """Whether two Pyomo units are one (``degC`` and ``degree_Celsius`` are)."""
+    first, second = _parse(a), _parse(b)
+    if first is None or second is None:
+        return False
+    if first.units == second.units:
+        return True
+    try:
+        return math.isclose(conversion_factor(a, b), 1.0, rel_tol=1e-12)
+    except UnitError:
+        return False
+
+
 # A QUDT key: upper-case symbols and digits joined by '-', with prefixes.
 _QUDT_KEY = re.compile(r"(?:[A-Z][A-Za-z_]*\d*)(?:-[A-Z][A-Za-z_]*\d*)*")
 

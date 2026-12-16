@@ -92,6 +92,12 @@ def _(mo):
 
     The data is synthetic, so the true demand is known too. The tutorial
     uses it only to score what flex-signal does; the plant never sees it.
+
+    The raw readings go into the store's **general store**, as a meter's
+    driver would put them there: a stream named `demand` of the source
+    `town_meter`, labelled "Town demand", with its unit. Streams there are
+    shared by every study. They keep values and a unit, nothing else, so the
+    cleaned data is stored in the study instead, as a dataset.
     """)
     return
 
@@ -103,7 +109,9 @@ def _(DEMAND_UNITS, FileBackend, Orchestrator, faulty_meter, tempfile, town_dema
 
     orch = Orchestrator(FileBackend(tempfile.mkdtemp(prefix="flexorch_tutorial_")))
     orch.create_study("town_supply")
-    orch.store_data("demand_meter", meter, units=DEMAND_UNITS)
+    orch.store_streams(
+        "town_meter", meter, units=DEMAND_UNITS, labels={"demand": "Town demand"}
+    )
     return faults, meter, orch, true_demand
 
 
@@ -144,7 +152,7 @@ def _(alt, faults, meter, naive, pd):
     ).properties(
         width=620,
         height=220,
-        title="demand_meter, as stored (grey: outages, no readings)",
+        title="town_meter's demand stream (grey: outages, no readings)",
     )
     return
 
@@ -172,9 +180,9 @@ def _(mo):
     keeps flags that say what was done to it, so later steps, and you, can
     tell a measurement from a fill.
 
-    The orchestrator reads the stored data, and `fs.run` runs the pipeline
-    on it. The data goes in as a frame with its units, and nothing is read
-    from or written to disk.
+    The orchestrator reads the stream back as a SignalFrame, with its unit
+    and label and a `MISSING` flag at each outage, and `fs.run` runs the
+    pipeline on it. Nothing is read from or written to disk.
 
     The town's demand never changes by more than about 20 m³/hr in an hour,
     and the spikes jump 30 to 60. Move `max_rate` below 20 and the morning
@@ -193,8 +201,9 @@ def _(mo):
 
 
 @app.cell
-def _(DEMAND_UNITS, fs, max_rate, orch):
-    stored_meter = orch.get_data("demand_meter", frame="pandas")
+def _(fs, max_rate, orch):
+    # A SignalFrame: the values with their units, and a flag on each one.
+    stored_meter = orch.get_data(source="town_meter", streams=["demand"])
     clean_pipeline = fs.Pipeline(
         [
             fs.clean.Range("demand", min=0.0, max=200.0),
@@ -206,7 +215,7 @@ def _(DEMAND_UNITS, fs, max_rate, orch):
         ],
         name="clean_demand",
     )
-    cleaned = fs.run(clean_pipeline.spec, (stored_meter, DEMAND_UNITS))
+    cleaned = fs.run(clean_pipeline.spec, stored_meter)
     clean = cleaned.signal
     return clean, clean_pipeline, cleaned
 
@@ -276,7 +285,10 @@ def _(alt, clean, fs, naive, pd):
 def _(mo):
     mo.md(r"""
     The clean data is stored as a dataset like any other, so a study, a fit
-    or a forecast can read it. The pipeline is plain data too: its spec is
+    or a forecast can read it. It is stored as the SignalFrame the pipeline
+    made, so its flags (which values were removed, which were filled, and
+    how) and the pipeline's history are kept, and `get_data` gives them back.
+    The pipeline is plain data too: its spec is
     JSON, and its **spec hash** names exactly the cleaning that made the
     data. `fs.run` with the same spec on the same data gives the same result,
     on any machine.
@@ -285,8 +297,8 @@ def _(mo):
 
 
 @app.cell
-def _(DEMAND_UNITS, clean, clean_pipeline, fs, json, mo, orch):
-    orch.store_data("demand_clean", clean.values, units=DEMAND_UNITS, replace=True)
+def _(clean, clean_pipeline, fs, json, mo, orch):
+    orch.store_data("demand_clean", clean, replace=True)
     _spec = json.dumps(fs.dump_spec(clean_pipeline.spec), indent=2)
     mo.vstack(
         [
@@ -325,8 +337,8 @@ def _(mo):
 
 
 @app.cell
-def _(DEMAND_UNITS, fs, orch):
-    history = (orch.get_data("demand_clean", frame="pandas"), DEMAND_UNITS)
+def _(fs, orch):
+    history = orch.get_data("demand_clean")
     forecasters = {
         "regression": fs.forecast.Regression(
             "demand",
@@ -343,8 +355,11 @@ def _(DEMAND_UNITS, fs, orch):
     forecasts = {}
     for _name, _step in forecasters.items():
         _out = fs.run(fs.Pipeline([_step], name=f"forecast_{_name}").spec, history)
+        # Keep the forecast hours, flagged FORECAST, as a SignalFrame.
         _ahead = _out.signal.has_flag(fs.Flag.FORECAST)["demand"]
-        forecasts[_name] = _out.signal.values[_ahead]
+        forecasts[_name] = _out.signal.evolve(
+            values=_out.signal.values[_ahead], flags=_out.signal.flags[_ahead]
+        )
     backtest = fs.backtest(
         fs.Pipeline([forecasters["regression"]]).spec,
         history,
@@ -373,7 +388,9 @@ def _(alt, backtest, forecasts, mo, naive, pd, true_demand):
             }
         )
     ] + [
-        pd.DataFrame({"time": naive(_f.index), "demand": _f["demand"], "series": _name})
+        pd.DataFrame(
+            {"time": naive(_f.index), "demand": _f.stream("demand"), "series": _name}
+        )
         for _name, _f in forecasts.items()
     ]
     _chart = (
@@ -409,7 +426,8 @@ def _(alt, backtest, forecasts, mo, naive, pd, true_demand):
 def _(mo):
     mo.md(r"""
     Each forecast is stored as a dataset, stamped like the meter data it came
-    from (at each hour's end). Two more go with them, to compare against:
+    from (at each hour's end), with its values still flagged `FORECAST`. Two
+    more go with them, to compare against:
 
     - **`demand_flat`**: no forecast, the last week's average demand every
       hour;
@@ -422,7 +440,7 @@ def _(mo):
 @app.cell
 def _(DEMAND_UNITS, clean, forecasts, orch, true_demand):
     for _name, _forecast in forecasts.items():
-        orch.store_data(f"demand_{_name}", _forecast, units=DEMAND_UNITS, replace=True)
+        orch.store_data(f"demand_{_name}", _forecast, replace=True)
     actual_demand = true_demand.loc[forecasts["regression"].index]
     _flat = actual_demand.copy()
     _flat["demand"] = float(clean.values["demand"].iloc[-7 * 24 :].mean())

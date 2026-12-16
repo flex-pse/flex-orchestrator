@@ -16,23 +16,40 @@ from typing import Any
 
 import polars as pl
 import requests
+from acquirium.ExperimentValues import artifact_entry, recording_entries
+from rdflib import URIRef
 
 from flexorchestrator.backend.base import (
+    OVERLAPS,
+    STREAM_FIELDS,
     FileValue,
+    Overlap,
     Record,
     Role,
     Row,
     Run,
     RunStatus,
+    Series,
     Variable,
     VariableKind,
+    checked_series,
+    is_series,
+    polars_series,
     qudt_key,
+    series_to_rows,
     to_rows,
     to_utc,
 )
+from flexorchestrator.backend.streams import overlap_error
 from flexorchestrator.errors import StorageError
 
 QUDT_UNIT = "http://qudt.org/vocab/unit/"
+BATCH_SAMPLES = 250_000
+"""int: The most timeseries samples
+:meth:`~flexorchestrator.backend.AcquiriumBackend.record_many` sends in one
+request (a single variable with more goes alone)."""
+SOURCE_UNIT = "urn:flexorch:sourceUnit"
+"""str: The predicate a stream's ``source_unit`` is written with, on its reference."""
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 
 
@@ -150,6 +167,61 @@ class AcquiriumBackend:
             return
         _call(variable.record, value)
 
+    def record_many(self, run_id: str, values: Mapping[str, Any]) -> None:
+        """Record several values in a running run, in as few requests as it can.
+
+        Each request is a graph update on the server, whose cost grows with
+        the store, so one request per value made a wide dataset slow. Values
+        are sent together, a request at a time of up to
+        :data:`~flexorchestrator.backend.acquirium.BATCH_SAMPLES` samples; one
+        variable's samples are never split.
+
+        Raises:
+            StorageError: If the run isn't running here, a label isn't
+                declared, a value has the wrong type (all checked before
+                anything is sent), or Acquirium rejects the batch.
+        """
+        run = self._running(run_id)
+        entries = []
+        for label, value in values.items():
+            variable = run.study.variables.get(label)
+            if variable is None:
+                raise StorageError(f"Variable {label!r} isn't declared.")
+            if variable.kind == "table" and not isinstance(value, pl.DataFrame):
+                raise StorageError(f"Table {label!r} records a polars DataFrame.")
+            if variable.kind == "timeseries" and is_series(value):
+                value = series_to_rows(checked_series(label, value))
+            if variable.kind == "file":
+                if not isinstance(value, FileValue):
+                    raise StorageError(f"File {label!r} records a FileValue.")
+                entries.append(
+                    artifact_entry(
+                        variable.variable_id, value.data, filename=value.name
+                    )
+                )
+                continue
+            entries.extend(_call(recording_entries, variable, value))
+        for batch in _batches(entries):
+            _call(run.study.client.record_experiment_batch, run_id, batch)
+
+    def extend_run(
+        self,
+        run_id: str,
+        values: Mapping[str, Any],
+        *,
+        drop: Mapping[str, Sequence[datetime]] | None = None,
+    ) -> None:
+        """Refuse: an Acquirium run can't be written after it finished.
+
+        Raises:
+            StorageError: Always; re-store the dataset with ``replace=True``.
+        """
+        raise StorageError(
+            "Acquirium can't add to a finished run, so a dataset there can't be "
+            "appended to; store it again with replace=True, or use the files or "
+            "Postgres backend."
+        )
+
     def finish_run(self, run_id: str) -> None:
         """Mark a running run ``succeeded``."""
         _call(self._running(run_id).finish)
@@ -219,13 +291,8 @@ class AcquiriumBackend:
             if labels is not None and variable.label not in labels:
                 continue
             if variable.kind == "timeseries":
-                frame = _call(handle.client.timeseries_df, observation.ref_uri)
-                rows = [
-                    (to_utc(when), value)
-                    for when, value in zip(
-                        frame["ts"].to_list(), frame["value"].to_list(), strict=True
-                    )
-                ]
+                frame = _call(handle.client.timeseries_df, observation.stream_uri)
+                rows = series_to_rows(polars_series(frame["ts"], frame["value"]))
                 found.append(Record(variable.label, "timeseries", rows=rows))
             elif variable.kind == "table":
                 frame = _call(observation.dataframe)
@@ -241,14 +308,153 @@ class AcquiriumBackend:
                 found.append(Record(variable.label, variable.kind, observation.value))
         return found
 
-    # The general store: streams outside the experiment ledger, for the fit selectors.
+    def series(
+        self, study: str, run_id: str, labels: Sequence[str]
+    ) -> dict[str, Series]:
+        """Return a run's timeseries ``labels`` as arrays (see ``Series``).
+
+        Each stream is fetched as a polars frame and kept as arrays.
+        """
+        handle = self._study(study)
+        try:
+            run = handle.experiments.get(run_id)
+        except (KeyError, requests.HTTPError) as exc:
+            raise StorageError(f"Study {study!r} has no run {run_id!r}.") from exc
+        wanted, found = set(labels), {}
+        for observation in _call(run.observations().all):
+            variable = observation.variable
+            if variable.label in wanted and variable.kind == "timeseries":
+                frame = _call(handle.client.timeseries_df, observation.stream_uri)
+                found[variable.label] = polars_series(frame["ts"], frame["value"])
+        return found
+
+    # The general store: streams outside the experiment ledger.
+
+    def stream_ref(self, source_id: str, stream_name: str) -> str:
+        """Return the reference URI of ``source_id``'s stream ``stream_name``.
+
+        Acquirium derives it from the two names, so this doesn't check that the
+        stream exists; :meth:`stream_info` gives a missing stream no name.
+        """
+        return str(self.acquirium.reference_uri(source_id, stream_name))
+
+    def register_streams(
+        self, source_id: str, streams: Sequence[Mapping[str, Any]]
+    ) -> dict[str, str]:
+        """Register streams with Acquirium's ``register_streams``.
+
+        ``unit`` goes as a QUDT URI, so Acquirium doesn't match the text again;
+        ``source_unit`` is written on each stream's reference node (not its
+        property, which other streams may share). A stream without a
+        ``property_uri`` gets a disconnected point carrying its label; one
+        registered again with a ``property_uri`` is connected to it.
+
+        Raises:
+            StorageError: If Acquirium refuses a stream: a unit that doesn't
+                convert to its property's, say.
+        """
+        items = []
+        for stream in streams:
+            item = {
+                "source_id": source_id,
+                "stream_name": stream["stream_name"],
+                "unit": _unit_uri(stream.get("unit")),
+                "value_kind": "numeric",
+            }
+            # Without a label Acquirium keeps the one it has, or names a new
+            # point after the stream.
+            if stream.get("label"):
+                item["label"] = stream["label"]
+            if stream.get("property_uri"):
+                item["property_uri"] = stream["property_uri"]
+            if stream.get("source_unit"):
+                item["properties"] = {URIRef(SOURCE_UNIT): stream["source_unit"]}
+            items.append(item)
+        _call(self.acquirium.register_streams, items)
+        return {
+            item["stream_name"]: self.stream_ref(source_id, item["stream_name"])
+            for item in items
+        }
+
+    def write_stream_rows(
+        self,
+        source_id: str,
+        rows: Mapping[str, Sequence[Row]],
+        *,
+        replace: bool = False,
+        overlap: Overlap = "keep",
+    ) -> dict[str, int]:
+        """Insert samples: one batch, or stream by stream to ``replace`` them.
+
+        Acquirium's batch insert replaces a stored stamp, so ``"keep"`` and
+        ``"error"`` first read each stream's stored stamps in the new samples'
+        time range.
+        """
+        if overlap not in OVERLAPS:
+            raise ValueError(f"overlap must be one of {OVERLAPS}, not {overlap!r}.")
+        plain = {
+            name: dict((to_utc(when), float(value)) for when, value in samples)
+            for name, samples in rows.items()
+        }
+        if replace:
+            for name, samples in plain.items():
+                _call(
+                    self.acquirium.insert_timeseries,
+                    source_id,
+                    name,
+                    list(samples.items()),
+                    replace=True,
+                )
+            return {name: len(samples) for name, samples in plain.items()}
+        if overlap != "replace":
+            held = {
+                name: {
+                    t
+                    for t, _ in self.stream_rows(
+                        self.stream_ref(source_id, name), min(samples), max(samples)
+                    )
+                }
+                for name, samples in plain.items()
+                if samples
+            }
+            shared = sorted(
+                t for name, ts in held.items() for t in ts & set(plain[name])
+            )
+            if shared and overlap == "error":
+                raise overlap_error(source_id, len(shared), shared[0], shared[-1])
+            plain = {
+                name: {t: v for t, v in samples.items() if t not in held.get(name, ())}
+                for name, samples in plain.items()
+            }
+        batch = {
+            name: list(samples.items()) for name, samples in plain.items() if samples
+        }
+        if batch:
+            _call(self.acquirium.insert_timeseries_batch, source_id, batch)
+        return {name: len(samples) for name, samples in plain.items()}
+
+    def stream_end(self, ref: str) -> datetime | None:
+        """Return the time of a stream's newest sample, or ``None``."""
+        rows = self.stream_rows(ref)
+        return rows[-1][0] if rows else None
+
+    def drop_stream_rows(self, ref: str, before: datetime) -> int:
+        """Refuse: Acquirium's client can't delete part of a stream.
+
+        Raises:
+            StorageError: Always.
+        """
+        raise StorageError(
+            "Acquirium can't delete part of a stream; use the files or Postgres "
+            "backend to drop old samples."
+        )
 
     def stream_rows(self, ref: str, start: Any = None, end: Any = None) -> list[Row]:
         """Return a stream's samples, oldest first, as UTC ``(time, value)`` rows.
 
         Read through Acquirium's query API, so the values are in the unit
         :meth:`stream_info` reports (Acquirium converts a stream stored in
-        another unit than its point's).
+        another unit than its property's).
 
         Args:
             ref: The stream's reference URI.
@@ -256,7 +462,7 @@ class AcquiriumBackend:
             end: Only samples at or before this datetime.
         """
         frame = _call(
-            self.acquirium.query().measurement(ref=ref).dataframe,
+            self.acquirium.query().measurement(stream=ref).dataframe,
             "narrow",
             start=None if start is None else to_utc(start),
             end=None if end is None else to_utc(end),
@@ -275,76 +481,94 @@ class AcquiriumBackend:
         return {"columns": list(result["columns"]), "rows": list(result["rows"])}
 
     def stream_info(self, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
-        """Return each stream's ``name`` (its source-local name), ``label`` and unit.
+        """Return each stream's source, name, label, property and units.
 
-        The label is its point's; the unit is a QUDT key, the one
-        :meth:`stream_rows` gives values in, or ``None`` if it has none. A
-        stream Acquirium doesn't have gets no ``name``.
+        The label and ``unit`` are its property's: ``unit`` is a QUDT key, the
+        one :meth:`stream_rows` gives values in, or ``None``. ``source_unit``
+        is the unit it was registered with by :meth:`register_streams`. A
+        stream Acquirium doesn't have gets ``None`` for every field.
         """
-        info = {ref: {"name": None, "label": None, "unit": None} for ref in refs}
+        info = {ref: dict.fromkeys(STREAM_FIELDS) for ref in refs}
         if not refs:
             return info
-        for row in self._measurements(ref=list(info)):
-            found = info.get(row["ref_uri"])
-            if found is None:  # a stream of a matched point that wasn't asked for
+        for row in self._measurements(stream=list(info)):
+            found = info.get(row["stream_uri"])
+            if found is None:  # a stream of a matched property that wasn't asked for
                 continue
-            found["name"] = found["name"] or row["ref_name"]
-            found["label"] = found["label"] or row["point_label"]
+            for field, key in (
+                ("source_id", "source_id"),
+                ("stream_name", "stream_name"),
+                ("label", "property_label"),
+                ("property_uri", "property_uri"),
+            ):
+                found[field] = found[field] or row.get(key)
             if row["unit"] and not found["unit"]:
                 found["unit"] = qudt_key(row["unit"])
+        for ref, unit in self._source_units(list(info)).items():
+            info[ref]["source_unit"] = unit
         return info
 
-    def stream_ref(self, source_id: str, ref_name: str) -> str:
-        """Return the reference URI of ``source_id``'s stream ``ref_name``.
-
-        Acquirium derives it from the two names, so this doesn't check that the
-        stream exists; :meth:`stream_info` gives a missing stream no ``name``.
-        """
-        return str(self.acquirium.reference_uri(source_id, ref_name))
+    def stream_refs(self, source_id: str) -> list[str]:
+        """Return the reference URIs of every stream of ``source_id``, by name."""
+        rows = [r for r in self._measurements() if r.get("source_id") == source_id]
+        named = {r["stream_uri"]: r["stream_name"] or "" for r in rows}
+        return sorted(named, key=lambda ref: (named[ref], ref))
 
     def find_streams(self, text: str) -> list[dict[str, Any]]:
-        """Find the streams whose point's label matches ``text``.
+        """Find the streams whose property's label matches ``text``.
 
         A label equal to ``text`` (ignoring case) wins; failing that, every
         label containing all of its words. With no label match, ``text`` is
-        resolved to a point with Acquirium's ``resolve`` and that point's
+        resolved to a property with Acquirium's ``resolve`` and that property's
         streams are returned.
 
         Returns:
-            ``[{"ref", "label", "point"}]``, sorted by label.
+            ``[{"ref", "label", "property_uri"}]``, sorted by label.
         """
         rows = [
             {
-                "point": row["point_uri"],
-                "label": row["point_label"],
-                "ref": row["ref_uri"],
+                "ref": row["stream_uri"],
+                "label": row["property_label"],
+                "property_uri": row["property_uri"],
             }
             for row in self._measurements()
-            if row["point_label"]
+            if row["property_label"]
         ]
         wanted = text.strip().lower()
         exact = [r for r in rows if r["label"].strip().lower() == wanted]
         words = wanted.split()
         matched = exact or [
-            r for r in rows if all(w in r["label"].lower() for w in words)
+            r for r in rows if words and all(w in r["label"].lower() for w in words)
         ]
         if not matched:
             concept = _call(self.acquirium.client.resolve, text)
             if concept is not None:
                 matched = [
-                    {"point": concept, "label": text, "ref": row["ref_uri"]}
+                    {"ref": row["stream_uri"], "label": text, "property_uri": concept}
                     for row in self._measurements(uri=concept)
                 ]
         return sorted(matched, key=lambda r: (r["label"], r["ref"]))
 
-    def _measurements(self, **match: Any) -> list[dict[str, Any]]:
-        """Acquirium's measurement points matching ``match``, one row per stream.
+    def _source_units(self, refs: Sequence[str]) -> dict[str, str]:
+        """The ``source_unit`` written on each stream's reference node, if any."""
+        if not refs:
+            return {}
+        values = " ".join(f"<{ref}>" for ref in refs)
+        found = self.sparql_select(
+            f"SELECT ?ref ?unit WHERE {{ VALUES ?ref {{ {values} }} "
+            f"?ref <{SOURCE_UNIT}> ?unit }}"
+        )
+        return {ref: unit for ref, unit in found["rows"]}
 
-        Each row has ``ref_uri``, ``ref_name``, ``point_uri``, ``point_label``
-        and ``unit`` (a URI). Reading this doesn't fetch stream statistics.
+    def _measurements(self, **match: Any) -> list[dict[str, Any]]:
+        """Acquirium's measurement properties matching ``match``, one row per stream.
+
+        Each row has ``stream_uri``, ``stream_name``, ``property_uri``,
+        ``property_label`` and ``unit`` (a URI). Reading this doesn't fetch
+        stream statistics.
         """
         data = _call(self.acquirium.query().measurement(**match).data)
-        return _call(data.metadata, include_ref_uris=True).to_dicts()
+        return _call(data.metadata, include_stream_uris=True).to_dicts()
 
     def _study(self, name: str) -> Any:
         if name not in self._studies:
@@ -368,13 +592,44 @@ def _unit_uri(unit: str | None) -> str | None:
     return f"{QUDT_UNIT}{unit}"
 
 
+_DECLARATION_FIELDS = (
+    "quantity_kind",
+    "source_path",
+    "description",
+    "source_unit",
+    "media_type",
+    "codec",
+)
+"""tuple[str, ...]: Metadata keys Acquirium keeps as declaration fields, not
+in ``metadata``; they're put back, so a variable reads as it was declared."""
+
+
 def _variable(declared: Any) -> Variable:
     metadata = dict(declared.metadata)
+    for name in _DECLARATION_FIELDS:
+        value = getattr(declared, name, None)
+        if value is not None:
+            metadata.setdefault(name, value)
     unit = declared.unit
     if unit is not None and unit.startswith(QUDT_UNIT):
         unit = unit[len(QUDT_UNIT) :]
     metadata.pop("observed", None)
     return Variable(declared.label, declared.role, declared.kind, unit, metadata)
+
+
+def _batches(entries: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group recording entries into requests of up to ``BATCH_SAMPLES`` samples."""
+    batches: list[list[dict[str, Any]]] = []
+    size = 0
+    for entry in entries:
+        samples = len(entry.get("samples") or ()) or 1
+        if batches and size + samples <= BATCH_SAMPLES:
+            batches[-1].append(entry)
+            size += samples
+        else:
+            batches.append([entry])
+            size = samples
+    return batches
 
 
 def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

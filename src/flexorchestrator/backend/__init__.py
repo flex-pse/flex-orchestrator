@@ -1,4 +1,4 @@
-"""Storage backends: the contract, in-memory, files, and Acquirium."""
+"""Storage backends: the contract, in-memory, files, Postgres, and Acquirium."""
 
 from flexorchestrator.backend.base import (
     FileValue,
@@ -23,6 +23,11 @@ def __getattr__(name):
         from flexorchestrator.backend.acquirium import AcquiriumBackend
 
         return AcquiriumBackend
+    # The Postgres backend needs the postgres extra (psycopg).
+    if name == "PostgresBackend":
+        from flexorchestrator.backend.postgres import PostgresBackend
+
+        return PostgresBackend
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -31,6 +36,7 @@ __all__ = [
     "FileBackend",
     "FileValue",
     "MemoryBackend",
+    "PostgresBackend",
     "Record",
     "Row",
     "Run",
