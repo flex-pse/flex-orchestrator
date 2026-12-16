@@ -274,7 +274,7 @@ def validate_spec(spec: dict[str, Any], spec_format: str) -> dict[str, Any] | No
 
     Args:
         spec: A JSON spec.
-        spec_format: Its format, e.g. ``"flex-pse.flowsheet/0.2.0"``. The part
+        spec_format: Its format, e.g. ``"flex-pse.flowsheet/0.2.1"``. The part
             before ``/`` picks the validator.
 
     Returns:

@@ -11,8 +11,8 @@ dependencies:
   - highspy=1.15
   - pip
   - pip:
-      # flex-pse 0.4.0 (upstream tag 164b73c; idaes-pse 2.13)
-      - "flex-pse[parameterize,solvers] @ git+https://github.com/flex-pse/flex-pse.git@164b73ce5e0d51e260ed7a2818208df5a4353bae"
+      # flex-pse 0.4.1 (upstream tag b6b2811; idaes-pse 2.13, pyomo 6.11)
+      - "flex-pse[parameterize,solvers] @ git+https://github.com/flex-pse/flex-pse.git@b6b2811880c556df07ed8bf23fd0c60577f75c32"
       # Ray 2.60.0 crashes in ray.shutdown() on Windows; drop this once a newer one doesn't.
       - "ray<2.60"
       # Acquirium main (cbf6020, 2026-11-25, just after the v0.4.1 release), pinned by SHA.

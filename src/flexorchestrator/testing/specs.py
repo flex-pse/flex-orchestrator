@@ -21,7 +21,7 @@ def _load(name: str) -> dict:
 
 
 DEMO_SPEC: dict = {
-    "schema_version": "0.2.0",
+    "schema_version": "0.2.1",
     "name": "demo",
     "elements": [
         {
@@ -75,7 +75,7 @@ DEMO_SPEC: dict = {
     ],
 }
 """dict: A six-hour version of flex-pse's ``plant_config_demo.json``
-(schema 0.2.0) with a flat energy price instead of a tariff file, so it builds
+(schema 0.2.1) with a flat energy price instead of a tariff file, so it builds
 from any working directory."""
 
 LINEAR_POWER: dict = {

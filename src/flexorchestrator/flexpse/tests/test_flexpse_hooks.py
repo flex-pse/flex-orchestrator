@@ -241,8 +241,8 @@ def _schema_0_1_0_spec():
 @pytest.mark.filterwarnings("ignore::flexcore.exceptions.FlexMigrationWarning")
 def test_older_schema_is_stored_migrated_and_labelled_so():
     spec, spec_format = normalise_spec("model_spec", _schema_0_1_0_spec())
-    assert spec_format == "flex-pse.flowsheet/0.2.0"
-    assert spec["schema_version"] == "0.2.0"
+    assert spec_format == "flex-pse.flowsheet/0.2.1"
+    assert spec["schema_version"] == "0.2.1"
     battery = next(e for e in spec["elements"] if e.get("name") == "demo.battery")
     assert "energy_capacity" in battery["construction_options"]
 
@@ -349,7 +349,7 @@ def test_reserved_types_still_unimplemented(surrogate_type):
 @pytest.mark.unit
 def test_model_spec_record_validates_with_flexpse():
     record = SpecRecord.create("model_spec", "base", DEMO_SPEC)
-    assert record.spec_format == "flex-pse.flowsheet/0.2.0"
+    assert record.spec_format == "flex-pse.flowsheet/0.2.1"
     bad = {
         **DEMO_SPEC,
         "elements": [e for e in DEMO_SPEC["elements"] if e["kind"] != "time"],

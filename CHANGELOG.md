@@ -179,6 +179,11 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
+- flex-pse is pinned to 0.4.1 (upstream tag b6b2811), which brings pyomo 6.11.0
+  and eeco 0.5.0. A costing element's demand-response program is now a full
+  `DRConfig`; its files are `$source` references, which are stored as assets
+  like any other, in place of the old `dr.events_source`. A tariff written
+  inline (`{"tariff_data": [...]}`) is no longer searched for file paths.
 - `orch.delete_study(name)` on a study that doesn't exist no longer raises
   `StudyNotFoundError`: it warns that there was nothing to delete and returns
   `False` (`True` when it deleted the study).

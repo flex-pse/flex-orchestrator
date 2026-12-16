@@ -29,7 +29,7 @@ def ro_spec():
     p = "plant"
     unit = {"kind": "unit"}
     return {
-        "schema_version": "0.2.0",
+        "schema_version": "0.2.1",
         "name": "ro_day",
         "elements": [
             {
