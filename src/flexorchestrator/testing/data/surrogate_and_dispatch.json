@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.2.1",
+  "schema_version": "0.1.1",
   "name": "surrogate_and_dispatch",
   "elements": [
     {
@@ -84,13 +84,9 @@
       ]
     },
     {
+      "surrogate_type": "multilinear",
       "kind": "surrogate",
       "unit": "site.pump",
-      "surrogate_type": "multilinear",
-      "provenance": {
-        "source": "datasheet"
-      },
-      "config_version": 1,
       "config": {
         "input_variables": {
           "flow_out": "m^3/hr"
@@ -103,14 +99,15 @@
         ]
       },
       "parameters": {
-        "intercept": {
-          "value": 1.5,
-          "fixed": true
-        },
         "flow_out": {
-          "value": 0.8,
-          "fixed": true
+          "value": 0.8
+        },
+        "intercept": {
+          "value": 1.5
         }
+      },
+      "provenance": {
+        "source": "datasheet"
       }
     },
     {

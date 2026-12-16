@@ -153,7 +153,7 @@ def test_apply_surrogate_unknown_unit_lists_units():
 @pytest.mark.unit
 def test_apply_surrogate_invalid_spec():
     with pytest.raises(SpecError, match="Invalid surrogate spec"):
-        apply_surrogate(DEMO_SPEC, "demo.pump", {"surrogate_type": "nope", "data": {}})
+        apply_surrogate(DEMO_SPEC, "demo.pump", {"surrogate_type": "nope"})
 
 
 @pytest.mark.unit
@@ -175,7 +175,7 @@ def test_swap_surrogate_unknown_unit():
 def test_swap_surrogate_invalid_spec():
     model = build(DEMO_SPEC)
     with pytest.raises(SpecError, match="Invalid surrogate spec"):
-        swap_surrogate(model, "demo.pump", {"data": {}})
+        swap_surrogate(model, "demo.pump", {"parameters": {}})
 
 
 # Solving. get_solver classifies the demo as an LP, so it routes to HiGHS.
@@ -271,7 +271,7 @@ def fit_multilinear():
 
 
 def fit_constant_intensity():
-    # The pump's energy intensity relates its outlet flow, so that's the input.
+    # demo.pump's intensity relates flow_out, so the fit's input is named that.
     flow = FLOW.rename(columns={"flow_in": "flow_out"})
     power = pd.DataFrame({"power_electrical": 0.7 * flow["flow_out"]})
     regressor = get_regressor("constant_intensity")().fit(flow, power)
@@ -284,12 +284,10 @@ SURROGATE_CASES = {
     "constant_intensity": (fit_constant_intensity, {"energy_intensity": 0.7}, 7.0),
 }
 
+# arima is implemented by flex-pse 0.4.1 but has no SURROGATE_CASES entry yet: its fit
+# needs a time series and no power value to assert. Move it into SURROGATE_CASES.
+PENDING_CASES = ["arima"]
 RESERVED_TYPES = ["quadratic", "exponential", "neural_network"]
-
-NOT_COVERED_YET = ["arima"]
-"""Types the pinned flex-pse implements that the orchestrator doesn't fit yet:
-flex-pse 0.4.0 added an ARIMA regressor, but :func:`predict_surrogate` can't
-evaluate an ARIMA spec for holdout metrics."""
 
 
 @pytest.fixture(params=sorted(SURROGATE_CASES))
@@ -301,14 +299,14 @@ def surrogate_case(request):
 @pytest.mark.unit
 def test_cases_cover_every_implemented_type():
     implemented = {t.value for t in SurrogateType} - set(RESERVED_TYPES)
-    assert implemented - set(NOT_COVERED_YET) == set(SURROGATE_CASES)
+    assert implemented == set(SURROGATE_CASES) | set(PENDING_CASES)
 
 
 @pytest.mark.unit
 def test_regressor_recovers_known_coefficients(surrogate_case):
     surrogate_type, spec, coefficients, _ = surrogate_case
     assert spec["surrogate_type"] == surrogate_type
-    values = {k: p["value"] for k, p in spec["parameters"].items()}
+    values = {name: state["value"] for name, state in spec["parameters"].items()}
     assert values == pytest.approx(coefficients)
 
 

@@ -29,7 +29,7 @@ def ro_spec():
     p = "plant"
     unit = {"kind": "unit"}
     return {
-        "schema_version": "0.2.1",
+        "schema_version": "0.1.1",
         "name": "ro_day",
         "elements": [
             {
@@ -179,7 +179,7 @@ def test_fit_then_sweep_in_one_config(study):
     assert derived.parent_tag == "base"
     [surrogate] = [e for e in derived.spec["elements"] if e["kind"] == "surrogate"]
     assert surrogate["unit"] == "plant.ro"
-    values = {k: p["value"] for k, p in surrogate["parameters"].items()}
+    values = {name: state["value"] for name, state in surrogate["parameters"].items()}
     assert values == fits["ro_week2"].coefficients
     # The tariff file is reused from the base spec, not read again.
     assert derived.assets == study.model_spec("base").assets

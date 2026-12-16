@@ -11,7 +11,7 @@ dependencies:
   - highspy=1.15
   - pip
   - pip:
-      # flex-pse 0.4.1 (upstream tag b6b2811; idaes-pse 2.13, pyomo 6.11)
+      # flex-pse 0.4.1 (upstream tag b6b2811; adds demand response, eeco 0.5.0)
       - "flex-pse[parameterize,solvers] @ git+https://github.com/flex-pse/flex-pse.git@b6b2811880c556df07ed8bf23fd0c60577f75c32"
       # Ray 2.60.0 crashes in ray.shutdown() on Windows; drop this once a newer one doesn't.
       - "ray<2.60"

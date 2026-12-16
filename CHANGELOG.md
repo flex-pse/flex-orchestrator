@@ -179,11 +179,11 @@
   - `model_inputs` can't be combined with a design yet (#5).
 
 ### Changed
-- flex-pse is pinned to 0.4.1 (upstream tag b6b2811), which brings pyomo 6.11.0
-  and eeco 0.5.0. A costing element's demand-response program is now a full
-  `DRConfig`; its files are `$source` references, which are stored as assets
-  like any other, in place of the old `dr.events_source`. A tariff written
-  inline (`{"tariff_data": [...]}`) is no longer searched for file paths.
+- A costing element's demand-response program (flex-pse 0.4.1's `DRConfig`)
+  names its files with `$source`, alone or beside the rest of the program; they
+  are stored as assets like any other, in place of the old `dr.events_source`.
+  A tariff written inline (`{"tariff_data": [...]}`) is no longer searched for
+  file paths.
 - `orch.delete_study(name)` on a study that doesn't exist no longer raises
   `StudyNotFoundError`: it warns that there was nothing to delete and returns
   `False` (`True` when it deleted the study).
@@ -296,6 +296,18 @@
   reports: the point's unit, converted by Acquirium if the stream is stored in
   another. Only the `sparql` selector still runs SPARQL, the query its user
   writes.
+- flex-pse is pinned to v0.4.1 (eeco 0.5.0, Pyomo 6.11). Flowsheet specs are
+  now schema `0.2.1` (`0.1.x` specs still load and are migrated).
+- Surrogate specs use flex-pse 0.4's shape: `surrogate_type`, `config`
+  (variables, and `terms` for multilinear), `parameters` (`{name: {"value": ...}}`)
+  and `provenance`, in place of `data`. A surrogate stored with the old `data`
+  shape must be fit again: `predict_surrogate` refuses it rather than predict zeros.
+- A spec's referenced files are collected before it is validated, so a stored
+  tariff or uploaded file is checked, and a child spec's inherited files count.
+  Units in a fitted surrogate are written in flex-pse's spelling (`m^3/h`, not
+  Pyomo's `m**3/h`).
+- Surrogate `arima` is implemented by flex-pse 0.4.1; the orchestrator has no
+  test case for it yet.
 - Acquirium is pinned to `main` at `b7f6fc8` (the `v0.4.0a9` release commit).
 - flex-pse is pinned to v0.3.0. Flowsheet specs are now schema `0.1.1`; `0.1.0`
   specs still load, and BatteryModel's `capacity` migrates to `energy_capacity`.
