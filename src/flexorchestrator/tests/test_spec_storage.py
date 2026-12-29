@@ -17,6 +17,8 @@ from flexorchestrator.testing import DEMO_SPEC, LINEAR_POWER
 
 pytest.importorskip("flexops")
 
+from flexcore.config.spec import SCHEMA_VERSION  # noqa: E402
+
 TARIFF = files("flexorchestrator.testing") / "data" / "tariff_tou_demo.csv"
 COSTING = 2  # DEMO_SPEC's costing element
 KEYS = ["costing.aggregate_operating_cost", "demo.pump.power_electrical"]
@@ -54,7 +56,7 @@ FAKE = "flexorchestrator.testing:fake_solve"
 
 def test_store_and_read_a_model_spec(orch):
     record = orch.store_model_spec("base", DEMO_SPEC)
-    assert record.spec_format == "flex-pse.flowsheet/0.2.1"
+    assert record.spec_format == f"flex-pse.flowsheet/{SCHEMA_VERSION}"
     assert record.assets == {}
     back = orch.model_spec("base")
     assert back == record
